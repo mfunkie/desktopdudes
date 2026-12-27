@@ -1,0 +1,230 @@
+namespace dudes
+
+// Model coordinates are right-handed, +Y up, +Z towards the nose. Each joint
+// inherits the axes of its parent. Angles in radians, lengths in 1/100 pet sizes.
+@repr(C)
+pub struct Part {
+    op: u32
+    color: u32 = 0
+    material: u32 = 0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    z: f64 = 0.0
+    a: f64 = 0.0
+    b: f64 = 0.0
+    c: f64 = 0.0
+    radius: f64 = 0.0
+    tip_radius: f64 = 0.0
+}
+
+priv struct Rig { parts: Vec<Part> }
+priv const fleece: u32 = 0
+priv const satin: u32 = 1
+priv const glass: u32 = 2
+priv const gleam: u32 = 3
+priv const brass: u32 = 4
+priv const ebony: u32 = 0x1D1528
+priv const milk: u32 = 0xFFF4DF
+
+priv fn Rig.joint(mut r: Rig, x: f64, y: f64, z: f64, a: f64, b: f64, c: f64) {
+    r.parts.push(Part { op: 1, x, y, z, a, b, c })
+}
+priv fn Rig.end(mut r: Rig) {
+    r.parts.push(Part { op: 2 })
+}
+priv fn Rig.form(mut r: Rig, x: f64, y: f64, z: f64, a: f64, b: f64, c: f64, color: u32, material: u32) {
+    r.parts.push(Part { op: 3, x, y, z, a, b, c, color, material })
+}
+priv fn Rig.bone(mut r: Rig, x: f64, y: f64, z: f64, a: f64, b: f64, c: f64, radius: f64, color: u32) {
+    r.sweep(x, y, z, a, b, c, radius, radius, color)
+}
+priv fn Rig.sweep(mut r: Rig, x: f64, y: f64, z: f64, a: f64, b: f64, c: f64, radius: f64, tip_radius: f64, color: u32) {
+    r.parts.push(Part { op: 4, x, y, z, a, b, c, radius, tip_radius, color })
+}
+
+priv fn ear_pair(mut r: Rig, c: Coat, t: f64, fold: f64, stride: f64) {
+    for sign in [-1.0f64, 1.0] {
+        let flick = (t * 3.7 + sign).sin() * 0.035 + 0.2 * ease(((t * 2.7 + sign).cos() - 0.94) / 0.06)
+        let lean = 0.29 + flick + fold * 0.65 + stride * 0.11
+        r.joint(sign * 12.0, 11.0, -2.0, -0.16 - fold * 0.45, sign * 0.18, -sign * lean)
+        if c.rabbit {
+            let flop = if sign > 0.0 { 0.88 } else { -0.12 }
+            r.joint(0.0, 2.0, 0.0, -stride * 0.24, 0.0, -sign * flop)
+            r.form(0.0, 9.0, 0.0, 6.2, 16.0, 4.7, c.fur, fleece)
+            r.form(0.0, 10.0, 2.0, 4.0, 12.2, 3.3, 0xFE9C9A, satin)
+            r.end()
+        } else {
+            // One tapered ear. The renderer shades its inner face in these
+            // local coordinates so both the rim and the inset bend with it.
+            let length = if c.fox { 18.0 } else { 16.0 }
+            r.parts.push(Part { op: 5, color: c.fur, b: length, radius: 8.5, tip_radius: 1.64,
+                                material: if c.fox { 0x55313C } else { c.fur } })
+        }
+        r.end()
+    }
+}
+
+priv fn mask(mut r: Rig, c: Coat, f: Pose, t: f64, tuck: f64, stunned: f64) {
+    let blink = ease(((t * 1.81 + 1.1).cos() - 0.978) / 0.021)
+    let lid = std.num.max(f.sleep, std.num.max(blink, std.num.max(stunned, f.reach * 0.92)))
+    r.form(0.0, 0.0, 0.0, 21.4, 18.0, 17.8, c.fur, fleece)
+    ear_pair(mut r, c, t, std.num.max(tuck, f.sleep), f.stride)
+    if c.cat {
+        for j in [-1.0f64, 0.0, 1.0] {
+            r.joint(j * 5.5, 12.0, 11.4 - j.abs(), -0.65, 0.0, -j * 0.19)
+            r.form(0.0, 0.0, 0.0, 1.5, 5.0, 2.1, c.shade, fleece)
+            r.end()
+        }
+    }
+    for sign in [-1.0f64, 1.0] {
+        if c.fox {
+            r.joint(sign * 10.0, -6.2, 10.0, 0.0, sign * 0.10, sign * 0.32)
+            r.form(0.0, 0.0, 0.0, 12.2, 6.6, 5.0, milk, fleece)
+            r.form(0.0, 13.7, 1.5, 3.4, 1.35, 2.2, milk, fleece)
+            r.end()
+        }
+        // A slightly convex iris, pupil and two separate catchlights on each eye.
+        r.joint(sign * 9.2, 0.3, 13.65, 0.0, sign * 0.32, 0.0)
+        if lid > 0.89 {
+            let line = if c.cat { 0xF6C576 } else { ebony }
+            r.bone(-4.0, 0.7, 3.0, 0.0, -0.5, 3.2, 0.88, line)
+            r.bone(0.0, -0.5, 3.2, 4.0, 0.7, 3.0, 0.88, line)
+        } else {
+            let h = 1.0 - lid
+            let iris = if c.cat { 0xFCB536 } else { 0x9B5132 }
+            r.form(0.0, 0.0, 0.0, 5.9, 6.9*h, 3.65, ebony, satin)
+            r.form(0.0, 0.0, 0.7, 5.35, 6.2*h, 3.48, iris, satin)
+            r.form(-0.45, -0.12, 2.0, 3.8, 5.1*h, 2.65, 0x181121, glass)
+            r.form(-1.5, 2.35*h, 4.36, 1.46, 1.57*h, 0.83, 0xFFFEFF, gleam)
+            r.form(1.35, -1.1*h, 4.46, 0.60, 0.60*h, 0.45, 0xFFEFCD, gleam)
+        }
+        r.end()
+        let muzzle = if c.fox { 6.2 } else { 5.0 }
+        r.form(sign*3.1, -6.0, 15.8, muzzle, 4.7, 4.3, milk, fleece)
+        if !c.fox {
+            r.form(sign*14.5, -5.5, 11.0, 3.3, 1.65, 2.35, 0xF29491, fleece)
+        }
+        if c.cat {
+            r.bone(sign*10.0, -6.0, 15.5, sign*25.0, -4.0, 17.0, 0.32, 0xC3B7AE)
+            r.bone(sign*10.0, -7.0, 15.5, sign*24.0, -10.0, 17.0, 0.32, 0xC3B7AE)
+        }
+    }
+    let nose = if c.fox { ebony } else { 0xC55E6F }
+    r.form(0.0, -4.0, 20.0, 2.45, 1.6, 1.7, nose, satin)
+    r.form(0.0, -8.1, 18.6, 1.7, 1.25, 1.0, ebony, satin)
+    if f.reach > 0.4 { r.form(0.0, -9.5, 18.8, 1.7, 2.0, 1.0, rose, satin) }
+}
+
+priv fn paws(mut r: Rig, c: Coat, f: Pose, tuck: f64, down: f64) {
+    for end in [-1.0f64, 1.0] {
+        for side in [-1.0f64, 1.0] {
+            let front = end > 0.0
+            let phase = if c.rabbit { f.gait - end * 0.67 } else { f.gait }
+            let step = if c.rabbit { phase.sin() } else { end * side * phase.sin() }
+            let lift = if c.rabbit { phase.cos() } else { end * side * phase.cos() }
+            let reach = if front && f.alternate == (side < 0.0) { f.reach } else { 0.0 }
+            let knee = if front { -4.0 } else { 5.0 }
+            let sit = if front { 0.0 } else { f.sit }
+            let hip = -9.5 - 8.5 * sit - 9.0 * f.sleep * (1.0 - sit)
+            let mount = end * (11.2 - 4.0 * tuck) + (if front { 5.0 * f.reach } else { 0.0 })
+            let stride = f.stride * (1.0 - tuck) * (1.0 - down)
+            let travel = step * 10.0 * stride
+            let dz = if front { f.sleep * 9.0 } else { f.sit * 14.0 + f.sleep * 6.0 }
+            let z = mount + 3.0 + travel + dz + 19.0 * reach - end * tuck * 6.0
+            let y = -30.0 + 9.0 * std.num.max(0.0, lift) * stride + 15.0 * tuck + 4.0 * reach
+            let x = side * (8.3 + down * 2.0) * (1.0 - reach) - reach * 12.0 * f.side
+            let coat_color = if c.fox { 0x55333C } else { c.fur }
+            let bend = (mount + z) * 0.5 + knee * (1.0 - tuck) + reach * 4.0
+            r.sweep(side*8.0, hip, mount, x, (hip+y)*0.5, bend, 7.1, 4.45, c.fur)
+            r.sweep(x, (hip+y)*0.5, bend, x, y, z, 4.5, 3.9, coat_color)
+            if !front { r.form(side*7.3, hip-1.0, mount, 8.0, 10.5, 9.5, c.fur, fleece) }
+            let sock = if c.fox && !front { coat_color } else { milk }
+            r.form(x, y, z, 5.6, 4.7, 6.3, sock, fleece)
+            r.form(x, y-4.1, z, 2.9, 1.0, 2.3, rose, satin)
+            for toe in [-1.0f64, 0.0, 1.0] {
+                r.form(x + toe*2.5, y-3.35, z+3.0, 0.99, 0.78, 1.0, rose, satin)
+            }
+        }
+    }
+}
+
+priv fn plume(mut r: Rig, c: Coat, f: Pose, t: f64, tuck: f64, down: f64) {
+    if c.rabbit {
+        r.form(0.0, -4.0-10.0*down, -22.0+9.0*tuck, 8.0, 8.0, 8.0, milk, fleece)
+        return
+    }
+    // Delay each link slightly, then sweep the tip around the seated body.
+    let x = 0.0
+    let y = -9.0 - 9.0*down
+    let z = -14.0 + tuck * 4.0
+    let radius = 4.5
+    for j in 1..=18 {
+        let u = j.to_f64() / 18.0
+        let wave = (t*3.2 - u*2.5).sin()
+        let arch = (u * 2.1).sin()
+        let wag = u * (wave * 8.0 + 7.0)
+        let nx = f.side * (wag * (1.0-down) + down * 34.0 * arch) * (1.0-tuck)
+        let ny = -9.0 + u*u*42.0 + 4.0*wave*u - f.stride*u*11.0
+        let nz = -14.0 - 25.0*arch
+        let yy = ((1.0-down)*ny + down*(-19.0 - 8.0*u + 2.0*wave)) * (1.0-tuck) + tuck*(u*15.0-8.0)
+        let zz = ((1.0-down)*nz + down*(-14.0 - 24.0*arch + 65.0*u*u)) * (1.0-tuck) - tuck*(10.0 + 11.0*arch)
+        let base = if c.fox { 4.4 + 5.7 * (u * 3.14).sin() } else { 4.5 - 0.8*u }
+        let color = if u > 0.77 { milk } else if !c.fox && (j / 3) % 2 == 0 { c.shade } else { c.fur }
+        r.sweep(x, y, z, nx, yy, zz, radius, base, color)
+        radius = base
+        x = nx
+        y = yy
+        z = zz
+    }
+}
+
+priv fn build_model(mut r: Rig, c: Coat, f: Pose) {
+    let t = if f.reduced { 0.0 } else { f.time }
+    let tuck = ease((f.spin * 0.5).sin() * 2.4)
+    let fall = ease(f.dizzy*5.0) * ease((1.0-f.dizzy)*6.0)
+    let down = std.num.max(f.sit, f.sleep)
+    let run = f.gait.sin() * f.stride
+    let breathing = (t * 3.3).sin() * 0.62
+    let somersault = (f.spin * 0.5).sin()
+    let jump = run.abs() * (if c.rabbit { 9.0 } else { 3.5 }) + 6.0*somersault
+    let land = ease((f.spin-4.7)*1.2) * ease((6.283185307-f.spin)*2.2)
+    let look = (t * 1.55).sin() * 0.10
+    let lean = f.reach * 9.0
+    let direction = -f.side * (0.83 + 0.45 * fall) + f.yaw
+    // Camera elevation, world heading, somersault and sideways fall.
+    r.joint(0.0, jump - fall*15.0 - land*3.1, 0.0, 0.235, 0.0, 0.0)
+    r.joint(0.0, 0.0, 0.0, 0.0, direction, 0.0)
+    r.joint(0.0, 0.0, 0.0, f.spin, 0.0, fall*f.side*(2.93 + (t*13.0).sin()*0.10))
+    plume(mut r, c, f, t, std.num.max(tuck, fall*0.9), down)
+    paws(mut r, c, f, std.num.max(tuck, fall*0.40), down)
+    r.joint(0.0, -8.0 - 6.0*down - 5.0*f.sleep + breathing, lean*0.72, -down*0.42 + f.sleep*0.42, 0.0, run*0.065)
+    r.form(0.0, 0.0, 0.0, 14.5, 14.8, 21.5-5.0*tuck, c.fur, fleece)
+    r.form(0.0, -4.0, 8.0, 11.8, 11.5, 14.6, c.bib, fleece)
+    r.end()
+    let hy = 10.0 + breathing + run*1.5 - f.sleep*23.0 - 6.0*tuck - lean*0.6 - fall*12.0 - land*2.0
+    let hz = 15.0 - 5.0*down + 15.0*f.sleep - 4.0*tuck + lean + 7.5*fall
+    r.joint(0.0, hy-11.0+f.sleep*7.0, hz-3.0-f.sleep*11.0-fall*10.0, -0.14, 0.0, 0.0)
+    r.form(0.0, 0.0, 0.0, 14.0, 9.0, 13.5, c.fur, fleece)
+    r.form(0.0, -4.2, 0.0, 15.0, 4.25, 15.1, c.scarf, satin)
+    r.form(0.0, -7.25, 13.4, 3.6, 3.9, 3.6, gold, brass)
+    r.form(0.0, -7.75, 16.75, 1.5, 0.6, 0.52, 0xAD500D, satin)
+    r.end()
+    let tilt = -0.14 + 0.36*f.reach + 0.55*tuck + run*0.065 + 0.18*fall
+    let yaw = f.side*(0.26 + down*0.29 - fall*1.06) + look - 0.11*run
+    r.joint(0.0, hy, hz, tilt, yaw, look*0.6 - 0.1*f.reach - f.sleep*0.19 - 1.15*fall*f.side)
+    mask(mut r, c, f, t, std.num.max(tuck, fall*0.6), fall)
+    r.end()
+    r.end()
+    r.end()
+    r.end()
+}
+
+@export("dude_model")
+pub fn model(pose: Pose, pet: u32, mut parts: [Part]) -> u64 {
+    let r = Rig { parts: Vec.with_capacity<Part>(192) }
+    build_model(mut r, coat(pet), pose)
+    let n = r.parts.len()
+    if parts.len() < n { return 0 }
+    for i in 0..n { parts[i] = r.parts[i].clone() }
+    n
+}

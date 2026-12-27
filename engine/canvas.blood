@@ -1,0 +1,51 @@
+namespace dudes
+
+// A small display list for Core Graphics. Coordinates are relative to the pet's
+// center in 1/100ths of its nominal size. Positive Y points down.
+@repr(C)
+pub struct Command {
+    op: u32
+    fill: u32 = 0
+    stroke: u32 = 0
+    width: f64 = 0.0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    a: f64 = 0.0
+    b: f64 = 0.0
+    c: f64 = 0.0
+    d: f64 = 0.0
+}
+
+pub struct Canvas {
+    list: Vec<Command>
+}
+pub fn Canvas.begin(mut p: Canvas, x: f64, y: f64) {
+    p.list.push(Command { op: 1, x, y })
+}
+pub fn Canvas.line(mut p: Canvas, x: f64, y: f64) {
+    p.list.push(Command { op: 2, x, y })
+}
+pub fn Canvas.curve(mut p: Canvas, a: f64, b: f64, c: f64, d: f64, x: f64, y: f64) {
+    p.list.push(Command { op: 3, a, b, c, d, x, y })
+}
+pub fn Canvas.paint(mut p: Canvas, fill: u32, stroke: u32, width: f64) {
+    p.list.push(Command { op: 4, fill, stroke, width })
+}
+pub fn Canvas.fill(mut p: Canvas, color: u32) {
+    p.paint(color, 0, 0.0)
+}
+pub fn Canvas.stroke(mut p: Canvas, color: u32, width: f64) {
+    p.paint(0, color, width)
+}
+pub fn Canvas.oval(mut p: Canvas, x: f64, y: f64, a: f64, b: f64, fill: u32, stroke: u32, width: f64) {
+    p.list.push(Command { op: 5, x, y, a, b, fill, stroke, width })
+}
+pub fn Canvas.dot(mut p: Canvas, x: f64, y: f64, a: f64, b: f64, color: u32) {
+    p.oval(x, y, a, b, color, 0, 0.0)
+}
+pub fn Canvas.push(mut p: Canvas, x: f64, y: f64, angle: f64, sx: f64, sy: f64) {
+    p.list.push(Command { op: 6, x, y, a: angle, b: sx, c: sy })
+}
+pub fn Canvas.pop(mut p: Canvas) {
+    p.list.push(Command { op: 7 })
+}

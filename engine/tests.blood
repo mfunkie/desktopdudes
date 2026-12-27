@@ -1,0 +1,178 @@
+namespace dudes
+
+priv fn sample(time: f64, x: f64) -> Sample {
+    Sample { time, x, y: 400.0 }
+}
+
+test "follows without overshooting and switches sides near the edge" {
+    let s = State {}
+    let first = advance(mut s, sample(0.0, 400.0))
+    assert first.x > 400.0 && first.y > 400.0
+    let moving = advance(mut s, sample(0.016, 470.0))
+    assert moving.x > first.x && moving.x < first.x + 70.0
+    assert moving.x - 470.0 >= 30.0
+    let near = advance(mut s, sample(0.032, 1438.0))
+    assert near.side == -1.0 && near.x < 1400.0
+    let still_left = advance(mut s, sample(0.05, 1360.0))
+    assert still_left.side == -1.0
+    let back = advance(mut s, sample(0.07, 1300.0))
+    assert back.side == 1.0
+}
+
+test "negative display coordinates and all four corners stay inside" {
+    for x in [-1600.0f64, -1.0] {
+        for y in [-800.0f64, 99.0] {
+            let s = State {}
+            let m = Sample {
+                x, y, time: 123.0, left: -1600.0, right: 0.0,
+                bottom: -800.0, top: 100.0, size: 68.0
+            }
+            let f = advance(mut s, m)
+            assert f.x > -1552.0 && f.x < -48.0
+            assert f.y > -752.0 && f.y < 52.0
+        }
+    }
+}
+
+test "a click reaches out then retracts" {
+    let s = State {}
+    let start = advance(mut s, Sample { clicked: true, ..sample(1.0, 500.0) })
+    let tap = advance(mut s, sample(1.10, 500.0))
+    assert tap.reach > 0.95 && tap.x < start.x
+    assert advance(mut s, sample(1.40, 500.0)).reach == 0.0
+}
+
+test "a stream of scroll events lets a roll finish and clicks interrupt" {
+    let s = State {}
+    let first = advance(mut s, Sample { scrolled: true, ..sample(4.0, 500.0) })
+    assert first.spin < 0.001
+    let mid = advance(mut s, Sample { scrolled: true, ..sample(4.36, 500.0) })
+    assert mid.spin > 3.1 && mid.spin < 3.2
+    assert advance(mut s, sample(4.73, 500.0)).spin == 0.0
+    let again = advance(mut s, Sample { scrolled: true, ..sample(4.74, 500.0) })
+    assert again.spin < 0.001
+    let tap = advance(mut s, Sample { clicked: true, ..sample(4.82, 500.0) })
+    assert tap.spin == 0.0
+}
+
+test "a shake takes fast substantial reversals and wears off" {
+    let s = State {}
+    let t = 0.0
+    for x in [500.0f64, 510.0, 499.0, 510.0, 500.0, 600.0, 500.0, 600.0] {
+        let f = advance(mut s, sample(t, x))
+        assert f.dizzy == 0.0
+        t = t + 0.05
+    }
+    assert advance(mut s, sample(t, 500.0)).dizzy > 0.99
+    for i in 1..=5 {
+        let f = advance(mut s, sample(t + i.to_f64() * 0.35, 500.0))
+        if i == 5 { assert f.dizzy == 0.0 }
+    }
+}
+
+test "after eight seconds the pet naps and wakes on activity" {
+    let s = State {}
+    for i in 0..=34 {
+        let f = advance(mut s, sample(i.to_f64() / 4.0, 200.0))
+        if i < 32 { assert f.sleep == 0.0 }
+        if i == 34 { assert f.sleep == 1.0 }
+    }
+    assert advance(mut s, sample(8.6, 201.0)).sleep < 1.0
+    assert advance(mut s, sample(8.7, 201.0)).sleep == 0.0
+}
+
+test "typing hides until the mouse moves or the timeout expires" {
+    let s = State {}
+    assert advance(mut s, Sample { typed: true, ..sample(1.0, 201.0) }).hidden
+    assert advance(mut s, sample(1.1, 201.0)).hidden
+    assert !advance(mut s, sample(1.2, 205.0)).hidden
+    assert advance(mut s, Sample { typed: true, ..sample(1.3, 205.0) }).hidden
+    assert advance(mut s, sample(1.8, 205.0)).hidden
+    assert advance(mut s, sample(2.3, 205.0)).hidden
+    assert !advance(mut s, sample(2.6, 205.0)).hidden
+}
+
+test "reduced motion disables tumbles and long gaps reset transient reactions" {
+    let s = State {}
+    let t = 0.0
+    for x in [500.0f64, 600.0, 500.0, 600.0, 500.0] {
+        let f = advance(mut s, Sample { reduced: true, scrolled: true, ..sample(t, x) })
+        assert f.dizzy == 0.0 && f.spin == 0.0 && f.stride == 0.0
+        t = t + 0.05
+    }
+    let f = advance(mut s, sample(509.0, 300.0))
+    assert f.sleep == 0.0 && f.spin == 0.0 && f.dizzy == 0.0
+}
+
+test "all characters fit the native command buffer with balanced transforms" {
+    for pet in 0..3 {
+        for pose in [Pose {}, Pose { reach: 1.0 }, Pose { sleep: 1.0 }, Pose { dizzy: 0.5 }] {
+            let p = Canvas { list: Vec.new<Command>() }
+            draw_pet(mut p, coat(pet.to_u32()), pose)
+            assert p.list.len() > 50 && p.list.len() <= 256
+            let depth: i64 = 0
+            for cmd in p.list {
+                if cmd.op == 6 { depth = depth + 1 }
+                if cmd.op == 7 { depth = depth - 1 }
+                assert depth >= 0
+            }
+            assert depth == 0
+        }
+    }
+}
+
+test "each 3D model stays within the native stack and part limits during turns and rolls" {
+    for pet in 0..3 {
+        for frame in 0..=60 {
+            let t = frame.to_f64() / 60.0
+            let pose = Pose {
+                time: t, gait: t*6.28, yaw: t*6.28, spin: t*6.28,
+                reach: 1.0-t, sit: t, sleep: t, stride: t, dizzy: t
+            }
+            let r = Rig { parts: Vec.new<Part>() }
+            build_model(mut r, coat(pet.to_u32()), pose)
+            assert r.parts.len() > 40 && r.parts.len() <= 256
+            let depth: i64 = 0
+            for p in r.parts {
+                if p.op == 1 { depth = depth + 1 }
+                if p.op == 2 { depth = depth - 1 }
+                if p.op == 3 { assert p.a > 0.0 && p.b > 0.0 && p.c > 0.0 }
+                if p.op == 4 || p.op == 5 { assert p.radius > 0.0 && p.tip_radius > 0.0 }
+                assert depth >= 0 && depth < 12
+            }
+            assert depth == 0
+        }
+    }
+}
+
+test "the gait turns upscreen and comes to rest before sitting" {
+    let s = State {}
+    let f = Pose {}
+    for i in 0..=60 {
+        let t = i.to_f64()/60.0
+        f = advance(mut s, Sample { time: t, x: 300.0, y: 200.0 + t * 200.0 })
+    }
+    assert (f.yaw - 0.83).cos() < -0.95
+    assert f.stride > 0.9
+    for i in 1..=40 {
+        f = advance(mut s, sample(1.0 + i.to_f64()/10.0, 300.0))
+    }
+    assert f.sit == 1.0 && f.sleep == 0.0
+    assert f.stride < 0.01 && f.yaw.abs() < 0.01
+}
+
+test "60 Hz and 120 Hz land the same roll at the same time" {
+    for rate in [60u64, 120] {
+        let s = State {}
+        let angle = 0.0
+        let last = 0.0
+        for i in 0..=rate {
+            let t = i.to_f64()/rate.to_f64()
+            let f = advance(mut s, Sample { scrolled: i == 0, ..sample(t, 400.0) })
+            if i * 4 == rate { angle = f.spin }
+            last = f.spin
+        }
+        assert angle > 1.7 && angle < 1.8
+        assert last == 0.0
+    }
+}

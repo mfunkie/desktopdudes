@@ -1,0 +1,191 @@
+namespace dudes
+
+// Screen coordinates are AppKit points, with positive Y up. Input contains no key data.
+@repr(C)
+pub struct Sample {
+    time: f64
+    x: f64
+    y: f64
+    left: f64 = 0.0
+    bottom: f64 = 0.0
+    right: f64 = 1440.0
+    top: f64 = 900.0
+    size: f64 = 48.0
+    clicked: bool = false
+    scrolled: bool = false
+    typed: bool = false
+    reduced: bool = false
+}
+
+// Zero is a valid initial state, including after a change of display.
+@repr(C)
+pub struct State {
+    ready: bool = false
+    time: f64 = 0.0
+    mouse_x: f64 = 0.0
+    mouse_y: f64 = 0.0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    side: f64 = 0.0
+    last_active: f64 = 0.0
+    hide_until: f64 = 0.0
+    paw_end: f64 = 0.0
+    roll_end: f64 = 0.0
+    dizzy_end: f64 = 0.0
+    turn_time: f64 = 0.0
+    extreme: f64 = 0.0
+    direction: f64 = 0.0
+    turns: u32 = 0
+    stride: f64 = 0.0
+    gait: f64 = 0.0
+    yaw: f64 = 0.0
+    sit: f64 = 0.0
+    nap: f64 = 0.0
+    alternate: bool = false
+}
+
+@repr(C)
+pub struct Pose {
+    x: f64 = 0.0
+    y: f64 = 0.0
+    side: f64 = 1.0
+    time: f64 = 0.0
+    stride: f64 = 0.0
+    gait: f64 = 0.0
+    yaw: f64 = 0.0
+    sit: f64 = 0.0
+    alternate: bool = false
+    reach: f64 = 0.0
+    spin: f64 = 0.0
+    dizzy: f64 = 0.0
+    sleep: f64 = 0.0
+    hidden: bool = false
+    reduced: bool = false
+}
+
+priv fn unit(n: f64) -> f64 { std.num.clamp(n, 0.0, 1.0) }
+priv fn ease(n: f64) -> f64 {
+    let t = unit(n)
+    t * t * (3.0 - 2.0 * t)
+}
+
+// Count complete, rapid changes of direction. Measure travel from a turning
+// point, so slow sampling and high refresh rates have the same threshold.
+priv fn shake(mut s: State, m: Sample) {
+    if m.time < s.dizzy_end || m.time - s.turn_time > 0.24 {
+        s.turns = 0
+        s.direction = 0.0
+        s.extreme = s.mouse_x
+        s.turn_time = m.time
+    }
+    let delta = m.x - s.extreme
+    if s.direction * delta > 0.0 {
+        s.extreme = m.x
+    } else if delta.abs() >= 38.0 {
+        if s.direction != 0.0 { s.turns = s.turns + 1 }
+        s.direction = if delta < 0.0 { -1.0 } else { 1.0 }
+        s.turn_time = m.time
+        s.extreme = m.x
+        if s.turns >= 3 {
+            s.dizzy_end = m.time + 1.6
+            s.turns = 0
+        }
+    }
+}
+
+priv fn advance(mut s: State, m: Sample) -> Pose {
+    let reset = !s.ready || m.time - s.time > 0.5 || m.time < s.time
+    if reset {
+        s = State {
+            ready: true, time: m.time, mouse_x: m.x, mouse_y: m.y,
+            side: 1.0, last_active: m.time, turn_time: m.time, extreme: m.x
+        }
+    }
+    let dt = m.time - s.time
+    let moved = m.x != s.mouse_x || m.y != s.mouse_y
+    let pointer_active = moved || m.clicked || m.scrolled
+    if pointer_active || m.typed { s.last_active = m.time }
+    if m.typed { s.hide_until = m.time + 1.2 }
+    if pointer_active { s.hide_until = 0.0 }
+    let travel_x = m.x - s.mouse_x
+    let travel_y = m.y - s.mouse_y
+    if !m.reduced { shake(mut s, m) }
+    s.time = m.time
+    s.mouse_x = m.x
+    s.mouse_y = m.y
+    if m.clicked {
+        s.alternate = !s.alternate
+        s.paw_end = m.time + 0.38
+        s.roll_end = 0.0
+    }
+    // A trackpad sends many events per gesture. Finish each revolution before
+    // allowing a new one, even after the user stops scrolling.
+    if m.scrolled && m.time >= s.roll_end && m.time >= s.paw_end {
+        s.roll_end = m.time + 0.72
+    }
+
+    let idle = m.time - s.last_active
+    let dizzy = if m.reduced { 0.0 } else { unit((s.dizzy_end - m.time) / 1.6) }
+    let paw = unit((s.paw_end - m.time) / 0.38)
+    let reach = if dizzy > 0.0 { 0.0 } else { ease(paw * 1.7) * ease((1.0 - paw) * 3.8) }
+    let turn = unit((s.roll_end - m.time) / 0.72)
+    let spin = if m.reduced || dizzy > 0.0 || turn == 0.0 { 0.0 } else {
+        ease(1.0 - turn) * 6.283185307
+    }
+
+    // Keep the companion on the same side until the opposite side has room.
+    let size = m.size
+    if m.x > m.right - size * 1.45 { s.side = -1.0 }
+    if m.x < m.right - size * 2.0 { s.side = 1.0 }
+    let margin = size * 0.72
+    let gap = size * (0.80 - 0.38 * reach)
+    let target_x = std.num.clamp(m.x + s.side * gap, m.left + margin, m.right - margin)
+    let target_y = std.num.clamp(m.y + size * (0.49 - 0.17 * reach), m.bottom + margin, m.top - margin)
+    let dx = target_x - s.x
+    let dy = target_y - s.y
+    let distance = (dx * dx + dy * dy).sqrt()
+    let snap = reset || m.reduced || distance > size * 5.0 || distance < 0.1
+    let follow = if snap { 1.0 } else { 1.0 - (-dt * (20.0 + 38.0 * reach)).exp() }
+    s.x = s.x + dx * follow
+    s.y = s.y + dy * follow
+    // Cap the lag when the cursor catches up or the pet changes sides.
+    let clear = size * (0.65 - reach * 0.25)
+    if (s.x - m.x) * s.side < clear {
+        s.x = m.x + s.side * clear
+    }
+
+    // Time-based steering along the shortest arc. A full stride advances
+    // with distance, so coasting to a halt doesn't leave feet pedalling.
+    let travel = (travel_x * travel_x + travel_y * travel_y).sqrt()
+    let motion = if m.reduced || dt <= 0.0 || travel > size * 5.0 { 0.0 } else {
+        unit(travel / (size * dt * 3.5))
+    }
+    let smoothing = 1.0 - (-dt * 14.0).exp()
+    s.stride = s.stride + (motion - s.stride) * smoothing
+    let walking = s.stride * (1.0 - reach)
+    if walking > 0.01 {
+        s.gait = s.gait + dt * (7.0 + 16.0 * walking)
+        if s.gait >= 6.283185307 { s.gait = s.gait - 6.283185307 }
+    }
+    let heading = if motion > 0.15 && !m.clicked {
+        std.f64.atan2(travel_x, -travel_y) + s.side * 0.83
+    } else { 0.0 }
+    let delta = heading - s.yaw
+    s.yaw = s.yaw + std.f64.atan2(delta.sin(), delta.cos()) * smoothing
+    s.yaw = std.f64.atan2(s.yaw.sin(), s.yaw.cos())
+    let rise = if m.reduced { 1.0 } else { unit(dt * 6.0) }
+    s.sit = if idle > 3.0 { ease((idle - 3.0) / 0.65) } else { std.num.max(0.0, s.sit - rise) }
+    s.nap = if idle > 8.0 { ease((idle - 8.0) / 0.50) } else { std.num.max(0.0, s.nap - rise) }
+    Pose {
+        x: s.x, y: s.y, time: m.time, side: s.side, spin, reach, dizzy,
+        stride: if m.reduced { 0.0 } else { walking },
+        gait: s.gait, yaw: if m.reduced { 0.0 } else { s.yaw },
+        sit: s.sit, sleep: s.nap, alternate: s.alternate,
+        hidden: m.time < s.hide_until, reduced: m.reduced
+    }
+}
+
+@export("dude_step")
+pub fn step(mut state: State, sample: Sample) -> Pose {
+    advance(mut state, sample)
+}
