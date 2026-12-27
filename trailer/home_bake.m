@@ -123,6 +123,7 @@ typedef struct {
     CGPoint pointer;
     Win win[4];           // front to back. id is index + 1
     dudes_Life *life;
+    dudes_State *state;
     bool follow, clicked, scrolled, typed; // Follow Pointer mode, and what the hands are doing
     unsigned pet;
     double extra;
@@ -155,7 +156,7 @@ static void shoot(NSString *name, double duration, double size, unsigned pet, Di
     NSMutableString *track = [NSMutableString string];
     dudes_Life life = {0};
     dudes_State state = {0};
-    Scene s = {.size = size, .life = &life, .pet = pet};
+    Scene s = {.size = size, .life = &life, .state = &state, .pet = pet};
     int steps = (int)round(duration * SIM);
     unsigned last = 99;
     const char *modes[] = {"rest","walk","startled","fall","crouch","leap","climb","mantle","peek"};
@@ -299,9 +300,11 @@ int main(int argc, const char **argv) { @autoreleasepool {
         s->pointer.x += 112 * sin((s->t - .75) * 2 * M_PI * 3.3) * smooth(.75, 1.0, s->t) * (1 - smooth(1.75, 2.05, s->t));
     });
     // Hands on the keys: she's behind the window before the third letter lands. She peeks, comes up
-    // for a better look when the typing stops, ducks when it starts again. Touch the pointer and she's back.
-    if (want("type")) shoot(@"type", 7.2, 112, 1, ^(Scene *s) {
-        static const Key path[] = {{0,430,478,0},{.1,430,478,0},{.6,452,466,0},{5.85,452,466,0},{6.3,400,452,.15},{7.2,400,452,0}};
+    // for a better look when the typing stops, ducks when it starts again and leans out round the side. Touch the pointer and she's back.
+    if (want("type")) shoot(@"type", 9.6, 112, 1, ^(Scene *s) {
+        static const Key path[] = {{0,430,478,0},{.1,430,478,0},{.6,452,466,0},{7.75,452,466,0},{8.2,400,452,.15},{9.6,400,452,0}};
+        // She has been at the top long enough. When the typing starts again, the engine finds her a new spot.
+        if (at(s, 3.9)) s->state->since -= 3;
         s->follow = true;
         s->win[0] = (Win){190,230,560,420,1};
         s->pointer = along(path, 6, s->t);
