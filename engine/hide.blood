@@ -9,7 +9,7 @@ priv const curious: f64 = 0.17
 priv const wary: f64 = 0.36
 priv const gone_to_ground: f64 = 1.0
 
-// The menu bar, with a notch, is this tall.
+// The menu bar, with a notch, is this tall. In here, the top of the display is already below it.
 priv const menu_bar: f64 = 38.0
 
 // Which edges have room to peek out of?
@@ -18,7 +18,7 @@ priv fn look_round(m: Sample) -> Rooms {
     if m.den == 0 || m.den_right <= m.left + z * 1.6 || m.den_left >= m.right - z * 1.6 ||
         m.den_top <= m.bottom + z || m.den_bottom >= m.top - z { return Rooms { top: false, right: false, left: false } }
     Rooms {
-        top: m.den_top + z * 0.7 + menu_bar < m.top
+        top: m.den_top + z * 0.7 < m.top
         right: m.den_right + z * 0.75 < m.right
         left: m.den_left - z * 0.75 > m.left
     }
@@ -45,7 +45,7 @@ priv fn take_spot(mut s: State, m: Sample, out: f64, x: f64, y: f64) {
     } else {
         let low = if s.den == 0 { m.bottom } else { std.num.max(m.bottom, m.den_bottom) }
         let high = if s.den == 0 { m.top } else { std.num.min(m.top, m.den_top) }
-        s.spot = within(y, low + z * 0.9, high - z * 0.9 - menu_bar)
+        s.spot = within(y, low + z * 0.9, high - z * 0.9)
     }
 }
 
@@ -85,6 +85,7 @@ priv fn move_on(mut s: State, m: Sample) {
 
 // Where the edge is now. The window may be on the move.
 priv fn find_edge(mut s: State, m: Sample) {
+    s.den_left = m.den_left
     if s.out == 0.0 { s.edge = m.den_top }
     else if s.den != 0 { s.edge = if s.out > 0.0 { m.den_right } else { m.den_left } }
     else { s.edge = if s.out > 0.0 { m.left } else { m.right } }
@@ -94,7 +95,7 @@ priv fn find_edge(mut s: State, m: Sample) {
 priv fn lair(s: State, m: Sample, cover: f64) -> Spot {
     let z = m.size
     if s.out == 0.0 {
-        Spot { x: std.num.clamp(m.den_left + s.spot, m.left + z * 0.3, m.right - z * 0.3), y: s.edge + (foot - cover * 0.95) * z }
+        Spot { x: std.num.clamp(s.den_left + s.spot, m.left + z * 0.3, m.right - z * 0.3), y: s.edge + (foot - cover * 0.95) * z }
     } else {
         Spot { x: s.edge + s.out * z * (0.55 - 1.35 * cover), y: s.spot }
     }

@@ -24,7 +24,7 @@ static const CGFloat sizes[] = {32, 48, 68, 96};
     CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
     CGContextClearRect(ctx, dirty);
     CGPoint center = CGPointMake(NSMidX(self.bounds) + _pose.x - round(_pose.x),
-                                 NSMidY(self.bounds) - (_pose.perched ? _pose.y - round(_pose.y) : round(_pose.y) - _pose.y));
+                                 NSMidY(self.bounds) - (_pose.y - round(_pose.y)));
     CGContextSaveGState(ctx);
     ClipDude(ctx, center, _size, _pose);
     // Apply a pale halo to the silhouette as a whole, including over dark apps.
@@ -106,7 +106,7 @@ static bool ReadDock(NSScreen *screen, dudes_Ledge *ledge) {
     return true;
 }
 
-@interface DesktopDudes : NSObject <NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation>
+@interface DesktopDudes : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @end
 
 @implementation DesktopDudes {

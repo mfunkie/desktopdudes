@@ -64,6 +64,7 @@ pub struct State {
     keys: u32 = 0
     last_typed: f64 = 0.0
     den: u32 = 0
+    den_left: f64 = 0.0
     edge: f64 = 0.0
     out: f64 = 0.0
     spot: f64 = 0.0
@@ -234,7 +235,7 @@ priv fn advance(mut s: State, m: Sample) -> Pose {
     s.mouse_x = m.x
     s.mouse_y = m.y
     let dizzy = if m.reduced { 0.0 } else { unit((s.dizzy_end - m.time) / 1.6) }
-    if m.reduced { s.hiding = out_and_about } else if hide(mut s, m, dt, pointer_active) is .Some(pose) { return pose }
+    if m.reduced { s.hiding = out_and_about } else if hide(mut s, Sample { top: m.top - menu_bar, ..m }, dt, pointer_active) is .Some(pose) { return pose }
 
     let spot = beside(mut s, m, 0.80, 0.49)
     let away = ((spot.x - s.x) * (spot.x - s.x) + (spot.y - s.y) * (spot.y - s.y)).sqrt() / z

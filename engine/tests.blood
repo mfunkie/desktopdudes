@@ -342,6 +342,73 @@ test "hiding behind a window that's dragged off the display, it moves on or come
     assert s.hiding == out_and_about
 }
 
+test "switching or closing the window mid-dash never makes it jump" {
+    for other in [Sample { time: 0.0, x: 600.0, y: 560.0, den: 20, den_left: 50.0, den_right: 450.0, den_bottom: 100.0, den_top: 600.0 },
+                  Sample { time: 0.0, x: 600.0, y: 560.0 }] {
+        let s = State {}
+        let m = Sample { x: 600.0, y: 560.0, ..desk_at(0.0, 600.0) }
+        let _ = wait_for(mut s, 1.0, 30, m)
+        let f = type_for(mut s, 1.5, 16, m)
+        assert s.hiding == bolting && s.nook == at_top
+        for i in 0..20 {
+            let g = advance(mut s, Sample { time: 1.8 + i.to_f64() / 60.0, ..other })
+            assert (g.x - f.x).abs() < 48.0
+            f = g
+        }
+        assert s.hiding == out_and_about
+    }
+}
+
+test "both modes agree on which windows leave room to peek over the top" {
+    // The same notched display: exploring is told where the menu bar ends, following is told where the display does.
+    for top in [800.0f64, 840.0] {
+        let m = Sample { den_left: 20.0, den_right: 1420.0, ..desk_at(0.0, top) }
+        let s = State {}
+        let _ = wait_for(mut s, 1.0, 30, m)
+        let _ = type_for(mut s, 1.5, 120, m)
+        let e = Life {}
+        for i in 0u64..240u64 {
+            let _ = explore(mut e, Sample { time: 1.0 + i.to_f64() / 60.0, typed: i > 120 && i % 6 == 0, top: 862.0, ..m }, [])
+        }
+        let expected = if top == 800.0 { at_top } else { at_display }
+        assert s.hiding == tucked && s.nook == expected
+        assert e.shy.hiding == tucked && e.shy.nook == expected
+    }
+}
+
+test "when the Dock appears under it, it hops up instead of panicking for ever" {
+    let s = Life {}
+    let none = Vec.new<Ledge>()
+    run(mut s, none, 0.0, 2.0)
+    s.x = 700.0
+    s.along = 700.0
+    rest(mut s, desk(2.0), standing, 9.0)
+    let w = [Ledge { id: dock_id, left: 400.0, right: 1000.0, bottom: 0.0, top: 60.0 }]
+    let last = wander(mut s, desk(2.0), w)
+    let frights: u64 = 0
+    let before = s.mode
+    for i in 1..=180 {
+        let f = wander(mut s, desk(2.0 + i.to_f64() / 60.0), w)
+        assert (f.y - last.y).abs() < 30.0
+        if s.mode == startled && before != startled { frights = frights + 1 }
+        before = s.mode
+        last = f
+    }
+    assert frights <= 1 && perched_on(s, dock_id)
+}
+
+test "with reduced motion it moves onto a Dock that appears under it, then stays put" {
+    let s = Life {}
+    run(mut s, [], 0.0, 2.0)
+    s.x = 700.0
+    s.along = 700.0
+    let w = [Ledge { id: dock_id, left: 400.0, right: 1000.0, bottom: 0.0, top: 60.0 }]
+    let f = Pose {}
+    for i in 0..=60 { f = wander(mut s, Sample { reduced: true, ..desk(2.0 + i.to_f64() / 60.0) }, w) }
+    // Settled once, not again on every frame, or the app would never slow down.
+    assert s.on == dock_id && (f.y - 60.0 - 48.0 * foot).abs() < 0.01 && s.since < 2.1
+}
+
 test "a goal carried off the display is given up, not walked at for ever" {
     let w = [Ledge { id: 7, left: 0.0, right: 1440.0, bottom: 100.0, top: 400.0 }]
     let s = Life {}

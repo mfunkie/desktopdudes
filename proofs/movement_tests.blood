@@ -53,9 +53,8 @@ test "random typing: it hides out of sight, never jumps in view, and is back on 
                 // Changing edges, and any leap across the screen, only happen out of sight.
                 if was.hiding == tucked && s.hiding == tucked && s.nook != was.nook && was.cover < 0.9 { why = "switched edges in view" }
                 let hop = ((f.x - last.x) * (f.x - last.x) + (f.y - last.y) * (f.y - last.y)).sqrt()
-                let known = s.den == 0 || s.den == w.id
                 let in_view = last.x > 0.0 && last.x < 1440.0 && was.cover < 0.9
-                if was.hiding != out_and_about && s.hiding != out_and_about && in_view && known && hop > 5600.0 * dt + 8.0 { why = "jumped in view" }
+                if was.hiding != out_and_about && s.hiding != out_and_about && in_view && hop > 5600.0 * dt + 8.0 { why = "jumped in view" }
                 if s.hiding == out_and_about && (f.x < -z || f.x > 1440.0 + z || f.y < -z || f.y > 900.0 + z) { why = "came out off screen" }
                 if over && nudge && now - began > 1.3 && s.hiding != out_and_about { why = "slow to answer the pointer" }
                 last = f
@@ -70,6 +69,7 @@ test "random typing: it hides out of sight, never jumps in view, and is back on 
 test "random desktops: every step it takes is on the map, on screen, and it soon rests again" {
     verify.property(.{ name: "exploring", seed: 20261226, trials: 250 }) { mut t =>
         let s = Life { seed: t.uint_span(1, 2000000000) }
+        let dock = some(mut t, 100, 640)
         let w = Vec.new<Ledge>()
         let now: f64 = 1.0
         let rested = now
@@ -84,6 +84,13 @@ test "random desktops: every step it takes is on the map, on screen, and it soon
                 for i in 0..w.len() { if i != shut { left.push(w[i]) } }
                 w = left
             }
+            // The Dock comes and goes, and grows by an icon.
+            let desk = Vec.new<Ledge>()
+            if t.pick(3) != 0 {
+                let half = dock + [0.0f64, 26.0][t.pick(2)]
+                desk.push(Ledge { id: dock_id, left: 720.0 - half, right: 720.0 + half, bottom: 0.0, top: 60.0 })
+            }
+            let typing = t.pick(3) == 0
             let held = t.pick(w.len())
             let drag = if t.pick(3) == 0 { some(mut t, 0, 600) - 300.0 } else { 0.0 }
             let steps = t.uint_span(60, 540)
@@ -95,17 +102,28 @@ test "random desktops: every step it takes is on the map, on screen, and it soon
                 let was = doing(s)
                 let fresh = !s.ready
                 now = now + 1.0 / 60.0
-                let f = wander(mut s, Sample { time: now, x: 700.0, y: 450.0 }, w)
+                let ledges = Vec.new<Ledge>()
+                for l in desk { ledges.push(l) }
+                for l in w { ledges.push(l) }
+                let den = w[0]
+                let hid = s.shy.hiding != out_and_about
+                let f = wander(mut s, Sample {
+                    time: now, x: 700.0, y: 450.0, typed: typing && i < 60 && i % 6 == 0
+                    den: den.id, den_left: den.left, den_right: den.right, den_top: den.top, den_bottom: den.bottom
+                }, ledges)
                 let is = doing(s)
+                // Hiding has a test of its own, above.
+                let shy = hid || s.shy.hiding != out_and_about
                 if !fresh && is != was {
                     let known = false
                     for d in whats_next(was) { if d == is { known = true } }
                     if !known { why = "a step off the map" }
                 }
-                if s.mode == resting { rested = now }
+                if was.mode == falling && s.mode == resting && footing(Sample { time: now, x: 700.0, y: 450.0 }, ledges, s.on, s.x) is .None { why = "landed where it can't stand" }
+                if s.mode == resting || shy { rested = now }
                 if now - rested > 45.0 { why = "no rest for 45 s" }
-                if !(f.x >= -24.0 && f.x <= 1464.0 && f.y >= 0.0 && f.y <= 1000.0) { why = "off screen" }
-                if !fresh && ((f.x - last.x).abs() > 60.0 || (f.y - last.y).abs() > 60.0) { why = "jumped" }
+                if !shy && !(f.x >= -24.0 && f.x <= 1464.0 && f.y >= 0.0 && f.y <= 1000.0) { why = "off screen" }
+                if !fresh && !shy && ((f.x - last.x).abs() > 60.0 || (f.y - last.y).abs() > 60.0) { why = "jumped" }
                 last = f
             }
         }

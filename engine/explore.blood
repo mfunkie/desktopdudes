@@ -508,7 +508,16 @@ priv fn fall(mut s: Life, m: Sample, w: [Ledge], dt: f64) {
             }
         }
     }
-    if hit { land(mut s, m, w, id, top) }
+    if !hit { return }
+    // Down in front of the Dock there's nowhere to stand, so hop up onto it.
+    if id == floor_id && footing(m, w, floor_id, s.x) is .None {
+        if span(m, w, dock_id, s.x) is .Some(p) {
+            s.y = m.bottom + foot * z
+            s.vy = (2.0 * gravity * z * (p.top - m.bottom + z * 0.4)).sqrt()
+            return
+        }
+    }
+    land(mut s, m, w, id, top)
 }
 
 priv fn leap(mut s: Life, m: Sample, w: [Ledge], dt: f64) {
@@ -644,6 +653,9 @@ priv fn settle(mut s: Life, m: Sample, w: [Ledge]) {
         if span(m, w, w[i].id, s.x) is .Some(p) {
             if p.top > top && p.top <= s.y { id = w[i].id; top = p.top }
         }
+    }
+    if id == floor_id && footing(m, w, floor_id, s.x) is .None {
+        if span(m, w, dock_id, s.x) is .Some(p) { id = dock_id; top = p.top }
     }
     s.tumbling = false
     land(mut s, m, w, id, top)

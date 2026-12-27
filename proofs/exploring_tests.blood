@@ -48,6 +48,7 @@ priv fn whats_next(d: Doing) -> Vec<Doing> {
     } else if d.mode == mantling {
         out.push(Doing { mode: walking, plan: to_rest })
         out.push(gasps)
+        out.push(falls)
     } else if d.mode == peeking {
         out.push(rests)
         out.push(gasps)
