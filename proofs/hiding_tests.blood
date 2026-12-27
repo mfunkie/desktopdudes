@@ -1,0 +1,202 @@
+namespace dudes
+
+// Proofs about hiding while you type. Both run the app's own turn() from engine/nook.blood through
+// every state it can reach, so "proved" here means every case was checked, not a sample.
+// What they take on trust: hide.blood reports what happened truthfully. movement_tests.blood tests that.
+
+priv fn broke(name: str) -> verify.FailureId { verify.FailureId.invariant(name, verify.FailureKind.Custom("broken")) }
+
+priv fn all_rooms() -> Vec<Rooms> {
+    let out: Vec<Rooms> = []
+    for i in 0u32..8u32 { out.push(Rooms { top: i % 2 == 1, right: i / 2 % 2 == 1, left: i / 4 == 1 }) }
+    out
+}
+
+// ---------------------------------------------------------------- 1. any events, in any order
+@derive(Copy, Eq, Ord, Hash)
+priv struct Seen {
+    n: Nook = Nook {}
+    // What the last event got wrong, if anything.
+    caught_moving: bool = false
+    no_room: bool = false
+    too_far: bool = false
+    out_of_order: bool = false
+}
+
+// Bugs planted on purpose. The proof has to catch every one of them.
+@derive(Copy, Eq)
+priv enum Slip { None, SwitchesInView, IgnoresRoom, IgnoresNearest, SkipsTheDash }
+
+@derive(Copy)
+priv struct Choices { bug: Slip }
+
+impl verify.Named<Cue> for Choices {
+    fn action_name(_m: Self, a: Cue) -> str {
+        match a {
+            .Scare { .. } => "scare", .Landed => "landed", .Leave => "leave"
+            .Restless { .. } => "restless", .Slip { .. } => "slip", .Clear => "clear"
+        }
+    }
+}
+
+impl verify.Model<Seen, Cue> for Choices {
+    fn init(_m: Self, mut out: Vec<Seen>) { out.push(Seen {}) }
+    fn actions(_m: Self, _s: Seen, mut out: Vec<Cue>) {
+        out.push(.Landed)
+        out.push(.Leave)
+        out.push(.Clear)
+        for rooms in all_rooms() {
+            out.push(.Restless { rooms })
+            for unseen in [false, true] { out.push(.Slip { rooms, unseen }) }
+            for nearest in [at_top, at_right, at_left] {
+                for right_half in [false, true] { out.push(.Scare { rooms, nearest, right_half }) }
+            }
+        }
+    }
+    fn step(m: Self, s: Seen, a: Cue) -> Option<Seen> {
+        let every = Rooms { top: true, right: true, left: true }
+        let told = a
+        if a is .Slip { rooms, unseen } {
+            if m.bug == Slip.SwitchesInView { told = .Slip { rooms, unseen: true } }
+            if m.bug == Slip.IgnoresRoom { told = .Slip { rooms: every, unseen } }
+        }
+        if a is .Scare { rooms, right_half, .. } {
+            if m.bug == Slip.IgnoresNearest { told = .Scare { rooms, nearest: at_display, right_half } }
+        }
+        let n = turn(s.n, told)
+        if m.bug == Slip.SkipsTheDash && a is .Scare { .. } && s.n.hiding == out_and_about { n.hiding = tucked }
+
+        let next = Seen { n }
+        let picked = s.n.hiding == out_and_about && n.hiding != out_and_about
+        let switched = !picked && n.nook != s.n.nook
+        match a {
+            .Scare { rooms, nearest, .. } => if picked {
+                next.no_room = if n.nook == at_display { rooms.top || rooms.right || rooms.left } else { !roomy(rooms, n.nook) }
+                next.too_far = roomy(rooms, nearest) && n.nook != nearest
+            }
+            .Slip { rooms, unseen } => if switched {
+                next.caught_moving = !unseen
+                next.no_room = !roomy(rooms, n.nook)
+            }
+            _ => { next.caught_moving = switched }
+        }
+        next.out_of_order = n.hiding != s.n.hiding && n.hiding != (s.n.hiding + 1) % 4
+        .Some(next)
+    }
+    fn check(_m: Self, s: Seen, mut broken: Vec<verify.FailureId>) {
+        if s.caught_moving { broken.push(broke("switches edges only out of sight")) }
+        if s.no_room { broken.push(broke("picks an edge with room")) }
+        if s.too_far { broken.push(broke("takes the nearest edge")) }
+        if s.out_of_order { broken.push(broke("dashes, tucks in, comes out")) }
+    }
+}
+
+priv fn choices(bug: Slip) -> verify.Proof<Cue> {
+    verify.spec<Choices, Seen, Cue>(Choices { bug }).try_explore(.{ name: "choices", deadlock: true }).verdict
+}
+
+test "proof: whatever happens, in whatever order, it only switches edges unseen and always picks one with room" {
+    choices(.None).assert_proved()
+    verify.assert_all_break([
+        verify.breaks("switches in view", choices(.SwitchesInView), .{ op: .Some("switches edges only out of sight") })
+        verify.breaks("ignores room", choices(.IgnoresRoom), .{ op: .Some("picks an edge with room") })
+        verify.breaks("ignores the nearest", choices(.IgnoresNearest), .{ op: .Some("takes the nearest edge") })
+        verify.breaks("skips the dash", choices(.SkipsTheDash), .{ op: .Some("dashes, tucks in, comes out") })
+    ])
+}
+
+// ---------------------------------------------------------------- 2. it always comes back
+// Time runs in tenths of a second. The dash takes at most 0.56 s and coming out 0.15 s, rounded up here.
+// Every tenth you may type, move the pointer or lose the window, until at some point you stop typing for good.
+priv const dash: u8 = 6u8
+priv const exit: u8 = 2u8
+
+@derive(Copy, Eq, Ord, Hash)
+priv struct Clock {
+    n: Nook = Nook {}
+    quiet: u8 = 61u8
+    busy: u8 = 0u8
+    nudged: bool = false
+    stopped: bool = false
+    // How long since you stopped, and since you'd both stopped and moved the pointer.
+    waited: u8 = 0u8
+    beckoned: u8 = 0u8
+}
+@derive(Copy, Eq, Ord, Hash)
+priv struct Tenth { typed: bool, nudge: bool, lost: bool, early: bool, stop: bool }
+@derive(Copy, Eq)
+priv enum Stall { None, IgnoresPointer, NeverGivesUp, ForgetsToFinish }
+@derive(Copy)
+priv struct Waiting { bug: Stall }
+@derive(Copy, Eq, Ord, Hash)
+priv enum Wish { Stopped, Back }
+@derive(Copy, Eq, Ord, Hash)
+priv enum NoLaw { None }
+
+impl verify.Named<Tenth> for Waiting {
+    fn action_name(_m: Self, a: Tenth) -> str { if a.typed { "type" } else if a.nudge { "nudge" } else if a.lost { "lose window" } else { "wait" } }
+}
+
+impl verify.Model<Clock, Tenth> for Waiting {
+    fn init(_m: Self, mut out: Vec<Clock>) { out.push(Clock {}) }
+    fn actions(_m: Self, s: Clock, mut out: Vec<Tenth>) {
+        for i in 0u32..32u32 {
+            let a = Tenth { typed: i % 2 == 1, nudge: i / 2 % 2 == 1, lost: i / 4 % 2 == 1, early: i / 8 % 2 == 1, stop: i / 16 == 1 }
+            if !(a.typed && (s.stopped || a.stop)) && !(s.stopped && a.stop) { out.push(a) }
+        }
+    }
+    fn step(m: Self, s: Clock, a: Tenth) -> Option<Clock> {
+        let c = s
+        c.stopped = s.stopped || a.stop
+        c.quiet = if a.typed { 0u8 } else { std.num.min(s.quiet + 1u8, 61u8) }
+        // It measures from where the pointer was at the last key.
+        c.nudged = (s.nudged && !a.typed) || a.nudge
+        c.waited = if c.stopped { std.num.min(s.waited + 1u8, 80u8) } else { 0u8 }
+        c.beckoned = if c.stopped && c.nudged { std.num.min(s.beckoned + 1u8, 80u8) } else { 0u8 }
+        c.busy = std.num.min(s.busy + 1u8, dash)
+        let every = Rooms { top: true, right: true, left: true }
+        if s.n.hiding == out_and_about {
+            // Any key might be the third in a row.
+            if a.typed && a.early { c.n = turn(s.n, .Scare { rooms: every, nearest: at_top, right_half: true }) }
+        } else if s.n.hiding == bolting {
+            if (a.early || s.busy >= dash) && m.bug != Stall.ForgetsToFinish { c.n = turn(s.n, .Landed) }
+        } else if s.n.hiding == tucked {
+            let quiet = c.quiet.to_f64() / 10.0
+            let leave = if m.bug == Stall.NeverGivesUp { c.nudged && quiet > 0.12 }
+                        else { wants_out(quiet, c.nudged && m.bug != Stall.IgnoresPointer, a.lost) }
+            if leave { c.n = turn(s.n, .Leave) }
+        } else if a.early || s.busy >= exit { c.n = turn(s.n, .Clear) }
+        if c.n.hiding != s.n.hiding { c.busy = 0u8 }
+        .Some(c)
+    }
+    fn check(_m: Self, s: Clock, mut broken: Vec<verify.FailureId>) {
+        if s.n.hiding != out_and_about {
+            if s.waited > 66u8 { broken.push(broke("back within 6.6 s of the last key")) }
+            if s.beckoned > 13u8 { broken.push(broke("back within 1.3 s of moving the pointer")) }
+        }
+    }
+}
+
+impl verify.Temporal<Clock, Tenth, Wish, NoLaw> for Waiting {
+    fn holds(_m: Self, p: Wish, s: Clock) -> bool {
+        match p { .Stopped => s.stopped, .Back => s.n.hiding == out_and_about }
+    }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Wish>>, mut _fair: Vec<verify.Fairness<NoLaw>>) {
+        props.push(.LeadsTo { trigger: .Stopped, response: .Back })
+    }
+}
+
+priv fn waiting(bug: Stall) -> verify.Proof<Tenth> {
+    verify.spec<Waiting, Clock, Tenth>(Waiting { bug }).try_explore(.{ name: "waiting", deadlock: true }).verdict
+}
+
+test "proof: once you stop typing it always comes back, and moving the pointer calls it back within 1.3 s" {
+    let sp = verify.spec<Waiting, Clock, Tenth>(Waiting { bug: .None })
+    let space = sp.explore(.{ name: "waiting", deadlock: true })
+    sp.liveness(space, .{ name: "waiting" })
+    verify.assert_all_break([
+        verify.breaks("ignores the pointer", waiting(.IgnoresPointer), .{ op: .Some("back within 1.3 s of moving the pointer") })
+        verify.breaks("never gives up", waiting(.NeverGivesUp), .{ op: .Some("back within 6.6 s of the last key") })
+        verify.breaks("forgets to finish the dash", waiting(.ForgetsToFinish), .{})
+    ])
+}

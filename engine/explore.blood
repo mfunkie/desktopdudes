@@ -445,8 +445,9 @@ priv fn on_ledge(mut s: Life, m: Sample, w: [Ledge], dt: f64) {
                 arrive(mut s, m, w, here)
             } else {
                 let next = s.along + s.face * step
-                // Something slid in front since it set off.
-                if s.plan != to_drop && span(m, w, s.on, base + next) is .None { rest(mut s, m, standing, 0.8) }
+                // Something slid in front since it set off, or the window carried the goal off the display.
+                let over_edge = base + next < m.left + z * 0.3 || base + next > m.right - z * 0.3
+                if over_edge || (s.plan != to_drop && span(m, w, s.on, base + next) is .None) { rest(mut s, m, standing, 0.8) }
                 else {
                     s.along = next
                     s.x = base + next
@@ -472,7 +473,7 @@ priv fn on_ledge(mut s: Life, m: Sample, w: [Ledge], dt: f64) {
         s.sunk = 90.0 * ease(t / 0.45) - 62.0 * ease((t - 1.3) / 0.35) - 28.0 * ease((t - 4.0) / 0.3)
         s.y = here.top + (foot - s.sunk * 0.01) * z
         s.along = s.from_x + (s.goal - s.from_x) * ease((t - 0.5) / 0.75)
-        s.x = base + s.along
+        s.x = std.num.clamp(base + s.along, m.left + z * 0.3, m.right - z * 0.3)
         if t > 4.35 {
             s.sunk = 0.0
             s.y = here.top + foot * z
@@ -516,7 +517,7 @@ priv fn leap(mut s: Life, m: Sample, w: [Ledge], dt: f64) {
     let to_x = if grabbing { climb_corner(m, w, s.target, s.edge) + s.edge * hug * z }
                else { origin(m, w, s.target) + s.aim }
     let to_y = climb_base(m, w, s.target) + (if grabbing { s.along } else { foot * z })
-    let lost = gone(w, s.target) || (!grabbing && span(m, w, s.target, to_x) is .None)
+    let lost = gone(w, s.target) || to_x < m.left || to_x > m.right || (!grabbing && span(m, w, s.target, to_x) is .None)
     if lost {
         let vx = s.vx
         let vy = s.vy
@@ -591,7 +592,7 @@ priv fn mantle(mut s: Life, m: Sample, w: [Ledge]) {
     let z = m.size
     let corner = climb_corner(m, w, s.target, s.edge)
     let top = climb_base(m, w, s.target)
-    if gone(w, s.target) || footing(m, w, s.target, corner - s.edge * z * 0.5) is .None {
+    if gone(w, s.target) || footing(m, w, s.target, corner - s.edge * z * 0.5) is .None || s.x < m.left || s.x > m.right {
         enter(mut s, startled, m.time)
         return
     }
@@ -713,6 +714,7 @@ priv fn wander(mut s: Life, m: Sample, w: [Ledge]) -> Pose {
         if !grounded { settle(mut s, m, w) }
         s.comfort = sitting
         s.sunk = 0.0
+        s.shy.hiding = out_and_about
         s.facing = sign_of(s.face)
         return Pose {
             x: s.x, y: s.y, side: -s.facing, time: m.time, sit: 1.0, reduced: true, perched: true

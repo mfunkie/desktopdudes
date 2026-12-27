@@ -1,0 +1,81 @@
+namespace dudes
+
+// Every decision about hiding, kept apart from the drawing and the timing so that
+// proofs/hiding_tests.blood can check each one. hide.blood says what happened; this says what's next.
+priv const out_and_about: u32 = 0
+priv const bolting: u32 = 1
+priv const tucked: u32 = 2
+priv const emerging: u32 = 3
+
+// Where it peeks from: an edge of the window, or of the display when the window leaves no room.
+priv const at_top: u32 = 0
+priv const at_right: u32 = 1
+priv const at_left: u32 = 2
+priv const at_display: u32 = 3
+
+@derive(Copy, Eq, Ord, Hash)
+priv struct Nook {
+    hiding: u32 = 0
+    nook: u32 = 0
+    // Its favourite places, in turn: the top's right half, the right side, the top's left half, the left side.
+    place: u32 = 0
+    moving: bool = false
+}
+
+@derive(Copy, Eq, Ord, Hash)
+priv struct Rooms { top: bool, right: bool, left: bool }
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum Cue {
+    Scare { rooms: Rooms, nearest: u32, right_half: bool }
+    Landed
+    Leave
+    Restless { rooms: Rooms }
+    // It would like to switch edges. Unseen: is all of it out of sight?
+    Slip { rooms: Rooms, unseen: bool }
+    Clear
+}
+
+priv fn roomy(r: Rooms, nook: u32) -> bool {
+    (nook == at_top && r.top) || (nook == at_right && r.right) || (nook == at_left && r.left)
+}
+priv fn nook_of(place: u32) -> u32 { if place == 1 { at_right } else if place == 3 { at_left } else { at_top } }
+
+priv fn turn(n: Nook, cue: Cue) -> Nook {
+    let to = n
+    match cue {
+        .Scare { rooms, nearest, right_half } => if n.hiding == out_and_about {
+            to.nook = if roomy(rooms, nearest) { nearest } else if rooms.top { at_top }
+                      else if rooms.right { at_right } else if rooms.left { at_left } else { at_display }
+            to.place = if to.nook == at_right { 1 } else if to.nook == at_left { 3 } else if right_half { 0 } else { 2 }
+            to.moving = false
+            to.hiding = bolting
+        }
+        .Landed => if n.hiding == bolting { to.hiding = tucked }
+        .Leave => if n.hiding == tucked { to.hiding = emerging }
+        .Restless { rooms } => if n.hiding == tucked && n.nook != at_display {
+            for i in 1u32..=4u32 {
+                let place = (n.place + i) % 4
+                if roomy(rooms, nook_of(place)) {
+                    to.place = place
+                    to.moving = true
+                    return to
+                }
+            }
+        }
+        .Slip { rooms, unseen } => if n.hiding == tucked && n.moving && unseen && n.nook != at_display && roomy(rooms, nook_of(n.place)) {
+            to.nook = nook_of(n.place)
+        }
+        .Clear => if n.hiding == emerging {
+            to.hiding = out_and_about
+            to.moving = false
+        }
+    }
+    to
+}
+
+// Time to come out? The window went away, the pointer moved, or nothing's been typed for a while.
+priv const patience: f64 = 6.0
+priv fn wants_out(quiet: f64, nudged: bool, lost: bool) -> bool {
+    lost || (nudged && quiet > 0.12) || quiet > patience
+}

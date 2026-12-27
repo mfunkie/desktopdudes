@@ -66,3 +66,12 @@ gifs: .build/preview
 world: .build/world
 	@mkdir -p dist
 	.build/world dist/DesktopDudes-Explore.mp4 50 0 2026
+
+# Fetches Blood's own verify package, which the app itself never needs.
+.PHONY: prove
+prove: $(BLOOD)
+	rm -rf .build/proofs/*.blood
+	@mkdir -p .build/proofs
+	cp $(filter-out engine/tests.blood,$(wildcard engine/*.blood)) .build/proofs/
+	cp proofs/*.blood proofs/package.lock .build/proofs/
+	cd .build/proofs && "$(BLOOD)" pkg fetch && "$(BLOOD)" check && "$(BLOOD)" lint && "$(BLOOD)" test

@@ -1,10 +1,7 @@
 namespace dudes
 
-// While you type, the pet bolts behind the window you're typing in and peeks over the edge. It rises for a better look when you pause, and ducks when you go on.
-priv const out_and_about: u32 = 0
-priv const bolting: u32 = 1
-priv const tucked: u32 = 2
-priv const emerging: u32 = 3
+// While you type, the pet bolts behind the window you're typing in and peeks over the edge. It rises
+// for a better look when you pause, and ducks when you go on. nook.blood makes the decisions.
 
 // How much is out of sight: standing clear, up on its toes for a look, eyes only, gone.
 priv const clear: f64 = 0.0
@@ -15,16 +12,29 @@ priv const gone_to_ground: f64 = 1.0
 // The menu bar, with a notch, is this tall.
 priv const menu_bar: f64 = 38.0
 
-// Is there room to peek out of this edge? An out of zero means the top.
-// Otherwise it's the direction the pet sticks out in.
-priv fn has_room(m: Sample, out: f64) -> bool {
+// Which edges have room to peek out of?
+priv fn look_round(m: Sample) -> Rooms {
     let z = m.size
     if m.den == 0 || m.den_right <= m.left + z * 1.6 || m.den_left >= m.right - z * 1.6 ||
-        m.den_top <= m.bottom + z || m.den_bottom >= m.top - z { return false }
-    if out == 0.0 { m.den_top + z * 0.7 + menu_bar < m.top }
-    else if out > 0.0 { m.den_right + z * 0.75 < m.right }
-    else { m.den_left - z * 0.75 > m.left }
+        m.den_top <= m.bottom + z || m.den_bottom >= m.top - z { return Rooms { top: false, right: false, left: false } }
+    Rooms {
+        top: m.den_top + z * 0.7 + menu_bar < m.top
+        right: m.den_right + z * 0.75 < m.right
+        left: m.den_left - z * 0.75 > m.left
+    }
 }
+
+// Pass on what happened, and take up whatever it decides.
+priv fn tell(mut s: State, cue: Cue) {
+    let n = turn(Nook { hiding: s.hiding, nook: s.nook, place: s.place, moving: s.moving }, cue)
+    s.hiding = n.hiding
+    s.nook = n.nook
+    s.place = n.place
+    s.moving = n.moving
+}
+
+// An out of zero means the top. Otherwise it's the direction the pet sticks out in.
+priv fn out_of(nook: u32) -> f64 { if nook == at_right { 1.0 } else if nook == at_left { -1.0 } else { 0.0 } }
 
 // Take a place on an edge, as near to x, y as it goes.
 priv fn take_spot(mut s: State, m: Sample, out: f64, x: f64, y: f64) {
@@ -43,45 +53,35 @@ priv fn take_spot(mut s: State, m: Sample, out: f64, x: f64, y: f64) {
 // fills the display leaves no room, so the pet leans in from the edge of the display.
 priv fn choose_den(mut s: State, m: Sample) {
     s.den = m.den
-    s.shuffles = 0
-    let best: f64 = 0.0
-    let found = false
-    let choice: f64 = 0.0
-    for out in [0.0f64, 1.0, -1.0] {
-        if has_room(m, out) {
-            take_spot(mut s, m, out, s.x, s.y)
+    let rooms = look_round(m)
+    let nearest = at_top
+    let best: f64 = -1.0
+    for nook in [at_top, at_right, at_left] {
+        if roomy(rooms, nook) {
+            take_spot(mut s, m, out_of(nook), s.x, s.y)
             find_edge(mut s, m)
             let to = lair(s, m, clear)
             let away = (to.x - s.x) * (to.x - s.x) + (to.y - s.y) * (to.y - s.y)
-            if !found || away < best {
-                found = true
+            if best < 0.0 || away < best {
                 best = away
-                choice = out
+                nearest = nook
             }
         }
     }
-    if !found {
+    tell(mut s, .Scare { rooms, nearest, right_half: s.x > (m.den_left + m.den_right) * 0.5 })
+    let out = out_of(s.nook)
+    if s.nook == at_display {
         s.den = 0
-        choice = if s.x > (m.left + m.right) * 0.5 { -1.0 } else { 1.0 }
+        out = if s.x > (m.left + m.right) * 0.5 { -1.0 } else { 1.0 }
     }
-    take_spot(mut s, m, choice, s.x, s.y)
-    s.place = if choice > 0.0 { 1 } else if choice < 0.0 { 3 } else if m.den_left + s.spot > (m.den_left + m.den_right) * 0.5 { 0 } else { 2 }
+    take_spot(mut s, m, out, s.x, s.y)
 }
 
-// Its favourite places, in turn: the top's right half, the right side, the top's left half, the left side.
 priv fn move_on(mut s: State, m: Sample) {
     s.since = m.time
     s.duck_until = std.num.max(s.duck_until, m.time + 0.62)
-    if s.den == 0 { return }
-    for _ in 0..4 {
-        s.place = (s.place + 1) % 4
-        if has_room(m, place_out(s.place)) {
-            s.shuffles = s.shuffles + 1
-            return
-        }
-    }
+    tell(mut s, .Restless { rooms: look_round(m) })
 }
-priv fn place_out(place: u32) -> f64 { if place == 1 { 1.0 } else if place == 3 { -1.0 } else { 0.0 } }
 
 // Where the edge is now. The window may be on the move.
 priv fn find_edge(mut s: State, m: Sample) {
@@ -94,7 +94,7 @@ priv fn find_edge(mut s: State, m: Sample) {
 priv fn lair(s: State, m: Sample, cover: f64) -> Spot {
     let z = m.size
     if s.out == 0.0 {
-        Spot { x: m.den_left + s.spot, y: s.edge + (foot - cover * 0.95) * z }
+        Spot { x: std.num.clamp(m.den_left + s.spot, m.left + z * 0.3, m.right - z * 0.3), y: s.edge + (foot - cover * 0.95) * z }
     } else {
         Spot { x: s.edge + s.out * z * (0.55 - 1.35 * cover), y: s.spot }
     }
@@ -108,13 +108,13 @@ priv fn hide(mut s: State, m: Sample, dt: f64, pointer_active: bool) -> Option<P
         s.last_typed = m.time
         s.typed_x = m.x
         s.typed_y = m.y
+        s.nudged = false
     }
     if s.hiding == out_and_about {
         // One or two keys could be a shortcut. Three is typing.
         if !m.typed || s.keys < 3 || m.time < s.dizzy_end { return .None }
         choose_den(mut s, m)
         find_edge(mut s, m)
-        s.hiding = bolting
         s.from_x = s.x
         s.from_y = s.y
         s.since = m.time
@@ -133,11 +133,15 @@ priv fn hide(mut s: State, m: Sample, dt: f64, pointer_active: bool) -> Option<P
 
     let same_window = s.den == 0 || m.den == s.den
     if same_window { find_edge(mut s, m) }
-    let nudged = (m.x - s.typed_x).abs() + (m.y - s.typed_y).abs() > 6.0 || (pointer_active && m.x == s.typed_x && m.y == s.typed_y)
-    let done = !same_window || (nudged && m.time - s.last_typed > 0.12) || m.time - s.last_typed > 6.0
+    // Remembered until the next key, even if the pointer goes back to where it was.
+    if (m.x - s.typed_x).abs() + (m.y - s.typed_y).abs() > 6.0 || (pointer_active && m.x == s.typed_x && m.y == s.typed_y) { s.nudged = true }
+    // Drag the window half off the display and its hiding place can go with it.
+    let rooms = look_round(m)
+    let stranded = s.nook != at_display && !roomy(rooms, s.nook)
+    let nowhere = stranded && !rooms.top && !rooms.right && !rooms.left
     // Once it's off, it finishes the dash.
-    if done && s.hiding == tucked {
-        s.hiding = emerging
+    if s.hiding == tucked && wants_out(m.time - s.last_typed, s.nudged, !same_window || nowhere) {
+        tell(mut s, .Leave)
         if m.clicked { s.owed_until = m.time + 2.5 }
     }
 
@@ -159,7 +163,7 @@ priv fn hide(mut s: State, m: Sample, dt: f64, pointer_active: bool) -> Option<P
         s.y = y
         speed = 1.0
         if u >= 1.0 {
-            s.hiding = tucked
+            tell(mut s, .Landed)
             s.since = m.time
             s.duck_until = m.time + 0.46
             s.vx = 0.0
@@ -172,21 +176,25 @@ priv fn hide(mut s: State, m: Sample, dt: f64, pointer_active: bool) -> Option<P
             if m.time - s.since > 4.2 { move_on(mut s, m) } else { s.since = std.num.max(s.since, m.time - 1.5) }
         }
         // A long stretch of typing: every so often it ducks, and pops up somewhere else.
-        if m.time - s.since > 4.2 { move_on(mut s, m) }
+        let relocating = s.moving && roomy(rooms, nook_of(s.place))
+        if m.time - s.since > 4.2 || (stranded && !relocating) { move_on(mut s, m) }
         let want = if m.time < s.duck_until { gone_to_ground } else if m.time - s.last_typed < 0.9 { wary } else { curious }
         let rate = if want > s.cover { 24.0 } else { 9.0 }
         s.cover = s.cover + (want - s.cover) * (1.0 - (-dt * rate).exp())
-        if s.shuffles > 0 && s.cover > 0.93 && same_window {
+        if s.moving && s.cover > 0.93 && same_window {
             // Unseen, it scurries along behind the window.
-            let out = place_out(s.place)
+            let before = s.nook
             let across = if s.place == 0 { 0.8 } else { 0.2 }
             let from = s.spot
-            if out == s.out {
-                take_spot(mut s, m, out, m.den_left + (m.den_right - m.den_left) * across, s.y)
-                if out == 0.0 { s.spot = from + std.num.clamp(s.spot - from, -dt * z * 16.0, dt * z * 16.0) } else { s.spot = from }
-            } else if s.cover > 0.98 && has_room(m, out) {
-                take_spot(mut s, m, out, if s.out > 0.0 { m.den_right } else { m.den_left }, m.den_top - (m.den_top - m.den_bottom) * 0.3)
-                find_edge(mut s, m)
+            if nook_of(s.place) == s.nook {
+                take_spot(mut s, m, s.out, m.den_left + (m.den_right - m.den_left) * across, s.y)
+                if s.out == 0.0 { s.spot = from + std.num.clamp(s.spot - from, -dt * z * 16.0, dt * z * 16.0) } else { s.spot = from }
+            } else {
+                tell(mut s, .Slip { rooms: look_round(m), unseen: s.cover > 0.98 })
+                if s.nook != before {
+                    take_spot(mut s, m, out_of(s.nook), if s.out > 0.0 { m.den_right } else { m.den_left }, m.den_top - (m.den_top - m.den_bottom) * 0.3)
+                    find_edge(mut s, m)
+                }
             }
         }
         let at = lair(s, m, s.cover)
@@ -200,8 +208,11 @@ priv fn hide(mut s: State, m: Sample, dt: f64, pointer_active: bool) -> Option<P
             s.x = at.x
             s.y = at.y
         } else { s.cover = 0.0 }
+        // Wherever its window has got to, come out where you can see it.
+        if s.nook != at_display { s.x = std.num.clamp(s.x, m.left + z * 0.3, m.right - z * 0.3) }
+        s.y = std.num.clamp(s.y, m.bottom + z * 0.3, m.top - z * 0.3)
         if s.cover == 0.0 {
-            s.hiding = out_and_about
+            tell(mut s, .Clear)
             s.running = true
             s.keys = 0
             s.vx = 0.0

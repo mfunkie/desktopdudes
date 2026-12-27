@@ -73,8 +73,10 @@ pub struct State {
     length: f64 = 0.0
     cover: f64 = 0.0
     duck_until: f64 = 0.0
-    shuffles: u32 = 0
+    nook: u32 = 0
     place: u32 = 0
+    moving: bool = false
+    nudged: bool = false
     typed_x: f64 = 0.0
     typed_y: f64 = 0.0
 }

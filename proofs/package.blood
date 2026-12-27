@@ -1,0 +1,9 @@
+// The app's own engine, plus the checker. `make prove` copies ../engine beside these files.
+Package {
+    name: "dudes"
+    toolchain: "0.0.24"
+    version: "0.2.0"
+    caps: []
+    ffi: Ffi { symbols: ["dude_step", "dude_explore", "dude_draw", "dude_model", "dude_accents"] }
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

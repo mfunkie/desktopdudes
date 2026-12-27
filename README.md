@@ -50,6 +50,12 @@ Click the **paw print in the menu bar** to switch pets, choose between **Explore
 
 Next time, open `dist/DesktopDudes.app` directly. Quit the app before rebuilding it.
 
+## Proofs
+
+`make test` runs the app's tests. `make prove` goes further and checks every state the pet's decisions can reach, using Blood's [verify](https://github.com/anomalyco/blood/tree/v0.0.24/pkg/verify) package, which it downloads the first time. The app itself doesn't need it.
+
+It proves that, while you type, your pet only switches edges out of sight, only picks an edge with room, and always comes back once you stop. It also proves that exploring always leads back to a rest. Movement has too many possible positions to prove, so `make prove` tests that on random desktops instead.
+
 ## Privacy
 
 DesktopDudes stores your settings on your Mac and makes no network requests. It needs no special permissions.

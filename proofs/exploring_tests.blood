@@ -1,0 +1,93 @@
+namespace dudes
+
+// A proof about exploring: however its plans fall through, the pet always gets back to resting,
+// ready to decide again. It's a proof about the map below. movement_tests.blood then lives
+// through random desktops and fails if the real pet ever takes a step that isn't on the map.
+
+@derive(Copy, Eq, Ord, Hash)
+priv struct Doing { mode: u32 = falling, plan: u32 = to_rest }
+
+// A plan only matters on the way to something.
+priv fn doing(s: Life) -> Doing {
+    let bound = s.mode == walking || s.mode == crouching || s.mode == leaping
+    Doing { mode: s.mode, plan: if bound { s.plan } else { to_rest } }
+}
+
+// Everything that can come next. Windows can close, move or be shaken at any moment.
+priv fn whats_next(d: Doing) -> Vec<Doing> {
+    let out: Vec<Doing> = []
+    let rests = Doing { mode: resting }
+    let falls = Doing { mode: falling }
+    let gasps = Doing { mode: startled }
+    if d.mode == resting {
+        for plan in [to_rest, to_leap, to_climb, to_drop] { out.push(Doing { mode: walking, plan }) }
+        out.push(Doing { mode: peeking })
+        out.push(gasps)
+        out.push(falls)
+    } else if d.mode == walking {
+        if d.plan == to_leap || d.plan == to_climb { out.push(Doing { mode: crouching, plan: d.plan }) }
+        if d.plan == to_climb { out.push(Doing { mode: climbing }) }
+        out.push(rests)
+        out.push(gasps)
+        out.push(falls)
+    } else if d.mode == startled { out.push(falls) }
+    else if d.mode == falling { out.push(rests) }
+    else if d.mode == crouching {
+        out.push(Doing { mode: leaping, plan: d.plan })
+        out.push(rests)
+        out.push(gasps)
+        out.push(falls)
+    } else if d.mode == leaping {
+        out.push(if d.plan == to_climb { Doing { mode: climbing } } else { rests })
+        out.push(falls)
+    } else if d.mode == climbing {
+        out.push(Doing { mode: mantling })
+        out.push(Doing { mode: leaping, plan: to_leap })
+        out.push(gasps)
+        out.push(falls)
+    } else if d.mode == mantling {
+        out.push(Doing { mode: walking, plan: to_rest })
+        out.push(gasps)
+    } else if d.mode == peeking {
+        out.push(rests)
+        out.push(gasps)
+        out.push(falls)
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Wanderer { clings: bool }
+@derive(Copy, Eq, Ord, Hash)
+priv enum Calm { Rested }
+
+impl verify.Named<Doing> for Wanderer {
+    fn action_name(_m: Self, a: Doing) -> str { "mode ${a.mode} plan ${a.plan}" }
+}
+impl verify.Model<Doing, Doing> for Wanderer {
+    fn init(_m: Self, mut out: Vec<Doing>) { out.push(Doing {}) }
+    fn actions(m: Self, s: Doing, mut out: Vec<Doing>) {
+        for d in whats_next(s) { out.push(d) }
+        // The planted bug: springing off a wall straight back onto it, for ever.
+        if m.clings && s.mode == leaping { out.push(Doing { mode: climbing }) }
+    }
+    fn step(_m: Self, _s: Doing, a: Doing) -> Option<Doing> { .Some(a) }
+}
+impl verify.Temporal<Doing, Doing, Calm, NoLaw> for Wanderer {
+    fn holds(_m: Self, _p: Calm, s: Doing) -> bool { s.mode == resting }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Calm>>, mut _fair: Vec<verify.Fairness<NoLaw>>) {
+        props.push(.AlwaysEventually { pred: .Rested })
+    }
+}
+
+test "proof: exploring never dead-ends or goes round in circles without coming back to rest" {
+    let sp = verify.spec<Wanderer, Doing, Doing>(Wanderer { clings: false })
+    let space = sp.explore(.{ name: "exploring", deadlock: true })
+    // Nine modes, with four kinds of walk and two each of crouch and leap.
+    assert space.states_len() == 14
+    sp.liveness(space, .{ name: "exploring" })
+
+    let bad = verify.spec<Wanderer, Doing, Doing>(Wanderer { clings: true })
+    let found = bad.try_explore(.{ name: "clinging", deadlock: true })
+    verify.breaks("clings to the wall", bad.try_liveness(found.space, .{ name: "clinging" }), .{}).assert_caught()
+}

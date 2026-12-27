@@ -1,0 +1,115 @@
+namespace dudes
+
+// Not proofs. Positions are decimals with endless possible values, so these live through random
+// desktops and look for trouble. They also test what the proofs take on trust.
+
+priv fn some(mut t: std.Tape, low: u64, high: u64) -> f64 { t.uint_span(low, high).to_f64() }
+
+priv fn some_window(mut t: std.Tape, id: u32) -> Ledge {
+    let left = some(mut t, 0, 1300) - 100.0
+    let top = some(mut t, 80, 960)
+    Ledge { id, left, right: left + some(mut t, 170, 1200), top, bottom: top - some(mut t, 110, 800) }
+}
+
+test "random typing: it hides out of sight, never jumps in view, and is back on time" {
+    verify.property(.{ name: "typing", seed: 20261226, trials: 1500 }) { mut t =>
+        let s = State {}
+        let z = [32.0f64, 48.0, 64.0, 96.0][t.pick(4)]
+        let dt = 1.0 / [30.0f64, 60.0, 120.0][t.pick(3)]
+        let w = some_window(mut t, 5)
+        let x = some(mut t, 0, 1440)
+        let y = some(mut t, 0, 900)
+        let now: f64 = 1.0
+        let last = Pose {}
+        let since: f64 = 0.0
+        let why = ""
+        let parts = t.uint_span(1, 6)
+        for part in 0..=parts {
+            // The last part is always hands off: wait it out, or give the pointer a nudge.
+            let over = part == parts
+            let typing = !over && t.pick(3) != 0
+            let gap = t.uint_span(1, 12)
+            let nudge = t.pick(3) == 0
+            let slide = if !over && t.pick(4) == 0 { some(mut t, 0, 40) - 20.0 } else { 0.0 }
+            if !over && t.pick(6) == 0 { w = some_window(mut t, 6 + part.to_u32()) }
+            if nudge { x = if x > 700.0 { x - 40.0 } else { x + 40.0 } }
+            let length = if over { 6.75 } else { some(mut t, 1, 60) / 10.0 }
+            let steps = (length / dt).to_u64()
+            let began = now
+            for i in 0..steps {
+                w.left = w.left + slide * dt * 10.0
+                w.right = w.right + slide * dt * 10.0
+                let was = s
+                now = now + dt
+                let f = advance(mut s, Sample {
+                    time: now, x, y, size: z, typed: typing && i % gap == 0
+                    den: w.id, den_left: w.left, den_right: w.right, den_top: w.top, den_bottom: w.bottom
+                })
+                if !(f.x.abs() < 5000.0 && f.y.abs() < 5000.0 && s.cover >= 0.0 && s.cover <= 1.0) { why = "bad number" }
+                if s.hiding != was.hiding { since = now }
+                // The proofs' trust in the clock.
+                if s.hiding == bolting && now - since > 0.56 + dt * 1.5 { why = "slow dash" }
+                if s.hiding == emerging && now - since > 0.15 + dt * 1.5 { why = "slow exit" }
+                // Changing edges, and any leap across the screen, only happen out of sight.
+                if was.hiding == tucked && s.hiding == tucked && s.nook != was.nook && was.cover < 0.9 { why = "switched edges in view" }
+                let hop = ((f.x - last.x) * (f.x - last.x) + (f.y - last.y) * (f.y - last.y)).sqrt()
+                let known = s.den == 0 || s.den == w.id
+                let in_view = last.x > 0.0 && last.x < 1440.0 && was.cover < 0.9
+                if was.hiding != out_and_about && s.hiding != out_and_about && in_view && known && hop > 5600.0 * dt + 8.0 { why = "jumped in view" }
+                if s.hiding == out_and_about && (f.x < -z || f.x > 1440.0 + z || f.y < -z || f.y > 900.0 + z) { why = "came out off screen" }
+                if over && nudge && now - began > 1.3 && s.hiding != out_and_about { why = "slow to answer the pointer" }
+                last = f
+            }
+            if over && s.hiding != out_and_about { why = "never came back" }
+        }
+        if why.len() > 0 { t.show("trouble", why) }
+        why.len() == 0
+    }
+}
+
+test "random desktops: every step it takes is on the map, on screen, and it soon rests again" {
+    verify.property(.{ name: "exploring", seed: 20261226, trials: 250 }) { mut t =>
+        let s = Life { seed: t.uint_span(1, 2000000000) }
+        let w = Vec.new<Ledge>()
+        let now: f64 = 1.0
+        let rested = now
+        let last = Pose {}
+        let why = ""
+        for part in 0u64..14u64 {
+            // Windows open, close, move and get dragged about, whatever the pet is in the middle of.
+            if w.len() == 0 || t.pick(3) != 0 { w.push(some_window(mut t, 10 + part.to_u32())) }
+            if w.len() > 4 || (w.len() > 1 && t.pick(3) == 0) {
+                let shut = t.pick(w.len())
+                let left = Vec.new<Ledge>()
+                for i in 0..w.len() { if i != shut { left.push(w[i]) } }
+                w = left
+            }
+            let held = t.pick(w.len())
+            let drag = if t.pick(3) == 0 { some(mut t, 0, 600) - 300.0 } else { 0.0 }
+            let steps = t.uint_span(60, 540)
+            for i in 0..steps {
+                if i < 60 {
+                    let g = w[held]
+                    w[held] = Ledge { left: g.left + drag / 60.0, right: g.right + drag / 60.0, ..g }
+                }
+                let was = doing(s)
+                let fresh = !s.ready
+                now = now + 1.0 / 60.0
+                let f = wander(mut s, Sample { time: now, x: 700.0, y: 450.0 }, w)
+                let is = doing(s)
+                if !fresh && is != was {
+                    let known = false
+                    for d in whats_next(was) { if d == is { known = true } }
+                    if !known { why = "a step off the map" }
+                }
+                if s.mode == resting { rested = now }
+                if now - rested > 45.0 { why = "no rest for 45 s" }
+                if !(f.x >= -24.0 && f.x <= 1464.0 && f.y >= 0.0 && f.y <= 1000.0) { why = "off screen" }
+                if !fresh && ((f.x - last.x).abs() > 60.0 || (f.y - last.y).abs() > 60.0) { why = "jumped" }
+                last = f
+            }
+        }
+        if why.len() > 0 { t.show("trouble", why) }
+        why.len() == 0
+    }
+}

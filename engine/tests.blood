@@ -314,6 +314,50 @@ test "exploring, it drops everything to hide, then hops out onto that window" {
     assert s.shy.hiding == out_and_about && s.mode == resting && s.on == 9
 }
 
+test "turning on Reduce Motion while it hides brings it straight out" {
+    let den = [Ledge { id: 9, left: 20.0, right: 1420.0, bottom: 100.0, top: 600.0 }]
+    let m = Sample { den_left: 20.0, den_right: 1420.0, ..desk_at(0.0, 600.0) }
+    let s = Life {}
+    let t: f64 = 1.0
+    for i in 0u64..700u64 { let _ = explore(mut s, Sample { time: t, typed: i > 600 && i % 6 == 0, ..m }, den); t = t + 1.0 / 60.0 }
+    assert s.shy.hiding != out_and_about
+    let _ = explore(mut s, Sample { time: t, reduced: true, ..m }, den)
+    assert s.shy.hiding == out_and_about
+}
+
+test "hiding behind a window that's dragged off the display, it moves on or comes out in view" {
+    let s = State {}
+    let m = Sample { x: 850.0, ..desk_at(0.0, 600.0) }
+    let _ = wait_for(mut s, 1.0, 30, m)
+    let _ = type_for(mut s, 1.5, 120, m)
+    assert s.nook == at_right
+    let slid = Sample { den_left: 900.0, den_right: 1500.0, ..m }
+    let f = type_for(mut s, 3.5, 120, slid)
+    assert s.nook != at_right && s.hiding == tucked && f.x > 0.0 && f.x < 1440.0
+    let gone = Sample { den_left: 1420.0, den_right: 2020.0, ..m }
+    for i in 0..60 {
+        let g = advance(mut s, Sample { time: 5.6 + i.to_f64() / 60.0, ..gone })
+        assert s.hiding != out_and_about || (g.x > 0.0 && g.x < 1440.0)
+    }
+    assert s.hiding == out_and_about
+}
+
+test "a goal carried off the display is given up, not walked at for ever" {
+    let w = [Ledge { id: 7, left: 0.0, right: 1440.0, bottom: 100.0, top: 400.0 }]
+    let s = Life {}
+    run(mut s, w, 0.0, 1.5)
+    s.along = 600.0
+    walk(mut s, desk(1.5), w, 530.0, to_rest)
+    w[0] = Ledge { id: 7, left: -558.0, right: 882.0, bottom: 100.0, top: 400.0 }
+    let rested = false
+    for i in 1..=240 {
+        let f = wander(mut s, desk(1.5 + i.to_f64() / 60.0), w)
+        assert f.x > 0.0
+        if s.mode == resting { rested = true }
+    }
+    assert rested
+}
+
 test "it moves with the window it's behind and leaves when that closes" {
     let s = State {}
     let m = desk_at(0.0, 600.0)
