@@ -1,6 +1,6 @@
 # DesktopDudes
 
-A tiny click-through companion for the macOS pointer, inspired by [Pawsor](https://tomatobuild.com/pawsor). Pick Pip the cat, Maple the fox, or Mochi the bunny from the paw print in the menu bar.
+DesktopDudes is a macOS menu bar app built with Blood and AppKit. Choose Pip the cat, Maple the fox, or Mochi the bunny from the paw print menu. Your pet follows the pointer and lets clicks pass through to the app underneath.
 
 ![Pip, Maple and Mochi at rest, tapping, rolling, dizzy and asleep](assets/reactions.png)
 
