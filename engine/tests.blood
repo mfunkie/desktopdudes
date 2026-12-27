@@ -4,19 +4,109 @@ priv fn sample(time: f64, x: f64) -> Sample {
     Sample { time, x, y: 400.0 }
 }
 
-test "follows without overshooting and switches sides near the edge" {
+// Hold the pointer still at x for a while and report the last pose.
+priv fn hold(mut s: State, from: f64, seconds: f64, x: f64) -> Pose {
+    let f = advance(mut s, sample(from, x))
+    for i in 1..=(seconds * 60.0).to_u64() { f = advance(mut s, sample(from + i.to_f64() / 60.0, x)) }
+    f
+}
+
+test "small movements turn its head, not its feet" {
     let s = State {}
     let first = advance(mut s, sample(0.0, 400.0))
     assert first.x > 400.0 && first.y > 400.0
-    let moving = advance(mut s, sample(0.016, 470.0))
-    assert moving.x > first.x && moving.x < first.x + 70.0
-    assert moving.x - 470.0 >= 30.0
-    let near = advance(mut s, sample(0.032, 1438.0))
-    assert near.side == -1.0 && near.x < 1400.0
-    let still_left = advance(mut s, sample(0.05, 1360.0))
-    assert still_left.side == -1.0
-    let back = advance(mut s, sample(0.07, 1300.0))
-    assert back.side == 1.0
+    for i in 1..=120 {
+        let t = i.to_f64() / 60.0
+        let f = advance(mut s, sample(t, 400.0 + 30.0 * (t * 2.0).sin()))
+        assert f.x == first.x && f.y == first.y && f.stride == 0.0
+    }
+}
+
+test "it notices, runs over under its own steam, and stops short" {
+    let s = State {}
+    let start = hold(mut s, 0.0, 0.5, 200.0)
+    let last = start
+    let fastest: f64 = 0.0
+    let left_at: f64 = 0.0
+    let there_at: f64 = 0.0
+    for i in 1..=150 {
+        let t = 0.5 + i.to_f64() / 60.0
+        let f = advance(mut s, sample(t, 900.0))
+        assert f.x >= last.x - 0.001 && f.x < 900.0 - 48.0 * 0.7
+        fastest = std.num.max(fastest, (f.x - last.x) * 60.0)
+        if left_at == 0.0 && f.x > start.x + 1.0 { left_at = t - 0.5 }
+        if there_at == 0.0 && f.x > 900.0 - 48.0 * 1.05 { there_at = t - 0.5 }
+        last = f
+    }
+    assert left_at > 0.12 && left_at < 0.35
+    assert there_at > 0.7 && there_at < 1.8
+    assert fastest < 48.0 * 16.0
+    // It came from the left, so that's the side it stops on, facing the pointer.
+    assert last.side == -1.0 && last.stride < 0.01 && !s.running
+}
+
+test "it keeps to the side with room near an edge" {
+    let s = State {}
+    let _ = hold(mut s, 0.0, 0.5, 1200.0)
+    let right = hold(mut s, 0.6, 2.0, 1436.0)
+    assert right.side == -1.0 && right.x < 1404.0 && right.x > 1340.0
+    let left = hold(mut s, 2.7, 3.0, 3.0)
+    assert left.side == 1.0 && left.x > 34.0 && left.x < 90.0
+}
+
+test "a click out of reach brings it running with a paw" {
+    let s = State {}
+    let start = hold(mut s, 0.0, 0.5, 200.0)
+    let f = advance(mut s, Sample { clicked: true, ..sample(0.52, 520.0) })
+    assert f.reach == 0.0
+    let best = 0.0
+    for i in 1..=120 {
+        f = advance(mut s, sample(0.52 + i.to_f64() / 60.0, 520.0))
+        if f.reach > best { best = f.reach; assert f.x > start.x + 200.0 }
+    }
+    assert best > 0.95 && f.reach == 0.0
+}
+
+test "a tap at a stretch leaves it beside the pointer, not back where it was" {
+    let s = State {}
+    let start = hold(mut s, 0.0, 0.5, 400.0)
+    let _ = advance(mut s, Sample { clicked: true, ..sample(0.52, 350.0) })
+    let f = hold(mut s, 0.54, 1.0, 350.0)
+    assert f.reach == 0.0 && f.x < start.x - 42.0 && f.x > 380.0
+}
+
+test "it steps aside when the pointer rests on it, and never while that's brief" {
+    let s = State {}
+    let start = hold(mut s, 0.0, 0.5, 400.0)
+    let f = Pose {}
+    for i in 1..=20 { f = advance(mut s, Sample { x: start.x, y: start.y, time: 0.5 + i.to_f64() / 60.0 }) }
+    assert f.x == start.x
+    for i in 21..=90 { f = advance(mut s, Sample { x: start.x, y: start.y, time: 0.5 + i.to_f64() / 60.0 }) }
+    assert (f.x - start.x).abs() > 30.0
+}
+
+test "it runs in from the edge after a change of display" {
+    let s = State {}
+    let _ = hold(mut s, 0.0, 0.5, 300.0)
+    s.ready = false
+    let next = Sample { left: 1440.0, right: 2880.0, ..sample(0.6, 2000.0) }
+    let f = advance(mut s, next)
+    assert f.x > 1440.0 && f.x < 1500.0
+    for i in 1..=120 { f = advance(mut s, Sample { time: 0.6 + i.to_f64() / 60.0, ..next }) }
+    assert f.x > 1940.0 && f.x < 2000.0
+}
+
+test "60 Hz and 120 Hz run the same course" {
+    let ends: [f64; 2] = [0.0, 0.0]
+    for k in 0..2 {
+        let rate = [60.0f64, 120.0][k]
+        let s = State {}
+        let f = advance(mut s, sample(0.0, 200.0))
+        for i in 1..=(rate * 0.7).to_u64() { f = advance(mut s, sample(i.to_f64() / rate, 900.0)) }
+        ends[k] = f.x
+    }
+    assert (ends[0] - ends[1]).abs() < 14.0
+    assert ends[0] > 320.0 && ends[0] < 860.0
 }
 
 test "negative display coordinates and all four corners stay inside" {
@@ -81,15 +171,158 @@ test "after eight seconds the pet naps and wakes on activity" {
     assert advance(mut s, sample(8.7, 201.0)).sleep == 0.0
 }
 
-test "typing hides until the mouse moves or the timeout expires" {
+// Typing in a 600-point window on a 1440 by 900 display, a key every 0.1 s, 60 frames a second.
+priv fn desk_at(time: f64, top: f64) -> Sample {
+    Sample { time, x: 500.0, y: 400.0, den: 9, den_left: 300.0, den_right: 900.0, den_bottom: 100.0, den_top: top }
+}
+priv fn type_for(mut s: State, from: f64, frames: u64, m: Sample) -> Pose {
+    let f = Pose {}
+    for i in 0..frames { f = advance(mut s, Sample { time: from + i.to_f64() / 60.0, typed: i % 6 == 0, ..m }) }
+    f
+}
+priv fn wait_for(mut s: State, from: f64, frames: u64, m: Sample) -> Pose {
+    let f = Pose {}
+    for i in 0..frames { f = advance(mut s, Sample { time: from + i.to_f64() / 60.0, ..m }) }
+    f
+}
+
+test "with reduced motion, typing hides until the mouse moves or the timeout expires" {
     let s = State {}
-    assert advance(mut s, Sample { typed: true, ..sample(1.0, 201.0) }).hidden
-    assert advance(mut s, sample(1.1, 201.0)).hidden
-    assert !advance(mut s, sample(1.2, 205.0)).hidden
-    assert advance(mut s, Sample { typed: true, ..sample(1.3, 205.0) }).hidden
-    assert advance(mut s, sample(1.8, 205.0)).hidden
-    assert advance(mut s, sample(2.3, 205.0)).hidden
-    assert !advance(mut s, sample(2.6, 205.0)).hidden
+    let m = Sample { reduced: true, ..sample(0.0, 201.0) }
+    assert advance(mut s, Sample { typed: true, time: 1.0, ..m }).hidden
+    assert advance(mut s, Sample { time: 1.1, ..m }).hidden
+    assert !advance(mut s, Sample { time: 1.2, x: 205.0, ..m }).hidden
+    assert advance(mut s, Sample { typed: true, time: 1.3, x: 205.0, ..m }).hidden
+    assert advance(mut s, Sample { time: 1.8, x: 205.0, ..m }).hidden
+    assert advance(mut s, Sample { time: 2.3, x: 205.0, ..m }).hidden
+    assert !advance(mut s, Sample { time: 2.6, x: 205.0, ..m }).hidden
+}
+
+test "a shortcut doesn't scare it but typing does, and quickly" {
+    let s = State {}
+    let m = desk_at(0.0, 600.0)
+    let start = wait_for(mut s, 1.0, 30, m)
+    let _ = type_for(mut s, 1.5, 7, m)
+    assert s.hiding == out_and_about && s.x == start.x
+    let f = type_for(mut s, 1.62, 40, m)
+    assert s.hiding == tucked && f.sunk > 80.0
+    // Everything it shows is above the window's top edge, and it's over the window.
+    assert f.x > 300.0 && f.x < 900.0 && (f.y + f.sunk * 0.48 - 48.0 * foot - 600.0).abs() < 0.01
+}
+
+test "it peeks while you type, rises when you pause and ducks when you go on" {
+    let s = State {}
+    let m = desk_at(0.0, 600.0)
+    let _ = wait_for(mut s, 1.0, 30, m)
+    let low = type_for(mut s, 1.5, 120, m)
+    assert low.sunk > 30.0 && low.sunk < 40.0 && !low.hidden
+    let high = wait_for(mut s, 3.5, 110, m)
+    assert high.sunk < 22.0 && high.sunk > 10.0
+    let duck = type_for(mut s, 5.35, 14, m)
+    assert duck.sunk > 85.0
+}
+
+test "it comes out and runs back when the pointer moves, or when you've finished" {
+    for by_hand in [true, false] {
+        let s = State {}
+        let m = desk_at(0.0, 600.0)
+        let _ = wait_for(mut s, 1.0, 30, m)
+        let _ = type_for(mut s, 1.5, 120, m)
+        let then = if by_hand { Sample { x: 640.0, ..m } } else { m }
+        let f = wait_for(mut s, 3.6, if by_hand { 100 } else { 500 }, then)
+        assert s.hiding == out_and_about && f.sunk == 0.0 && !s.running
+        assert (f.x - then.x).abs() < 48.0 && (f.y - 400.0).abs() < 48.0
+    }
+}
+
+test "without room above it peeks round the side, or in from the edge of the display" {
+    let s = State {}
+    let m = desk_at(0.0, 870.0)
+    let _ = wait_for(mut s, 1.0, 30, m)
+    let f = type_for(mut s, 1.5, 120, m)
+    assert f.sunk == 0.0 && f.clip == -1.0 && (f.x + f.clip_at * 0.48 - 300.0).abs() < 0.01
+    let t = State {}
+    let full = Sample { den_left: 0.0, den_right: 1440.0, den_bottom: 0.0, den_top: 870.0, ..m }
+    let _ = wait_for(mut t, 1.0, 30, full)
+    let g = type_for(mut t, 1.5, 120, full)
+    assert g.clip == 1.0 && (g.x + g.clip_at * 0.48).abs() < 0.01
+}
+
+test "it takes the nearest edge, and in time peeks from the top and both sides" {
+    let s = State {}
+    let m = Sample { x: 850.0, ..desk_at(0.0, 600.0) }
+    let _ = wait_for(mut s, 1.0, 30, m)
+    let f = type_for(mut s, 1.5, 120, m)
+    assert f.clip == 1.0 && (f.x + f.clip_at * 0.48 - 900.0).abs() < 0.01
+    let top = false
+    let left = false
+    let right = false
+    for i in 0u64..1500u64 {
+        let g = advance(mut s, Sample { time: 3.5 + i.to_f64() / 60.0, typed: i % 6 == 0, ..m })
+        // It only ever changes edges while it's out of sight.
+        if g.clip != f.clip { assert s.cover > 0.97 }
+        if s.cover < 0.4 {
+            if g.clip > 0.0 { right = true } else if g.clip < 0.0 { left = true } else { top = true }
+        }
+        f = g
+    }
+    assert top && left && right && s.hiding == tucked
+}
+
+test "a nudge of the pointer mid-dash never makes it jump" {
+    let s = State {}
+    let m = Sample { x: 1200.0, y: 200.0, ..desk_at(0.0, 600.0) }
+    let _ = wait_for(mut s, 1.0, 30, m)
+    let f = type_for(mut s, 1.5, 17, m)
+    assert s.hiding == bolting
+    let nudged = Sample { x: 1230.0, ..m }
+    for i in 0..60 {
+        let g = advance(mut s, Sample { time: 1.8 + i.to_f64() / 60.0, ..nudged })
+        assert ((g.x - f.x) * (g.x - f.x) + (g.y - f.y) * (g.y - f.y)).sqrt() < 48.0 * 3.0
+        f = g
+    }
+    assert s.hiding == out_and_about
+}
+
+test "typing on another display sends it to the edge of its own" {
+    for up in [900.0f64, -900.0] {
+        let s = State {}
+        let m = Sample { den_bottom: 100.0 + up, den_top: 600.0 + up, ..desk_at(0.0, 600.0) }
+        let _ = wait_for(mut s, 1.0, 30, m)
+        let f = type_for(mut s, 1.5, 120, m)
+        assert s.den == 0 && f.clip != 0.0 && f.y > 0.0 && f.y < 900.0
+    }
+}
+
+test "exploring, it drops everything to hide, then hops out onto that window" {
+    let s = Life {}
+    let den = [Ledge { id: 9, left: 20.0, right: 1420.0, bottom: 100.0, top: 600.0 }]
+    let m = Sample { den_left: 20.0, den_right: 1420.0, ..desk_at(0.0, 600.0) }
+    let t: f64 = 1.0
+    for _ in 0..600 { let _ = explore(mut s, Sample { time: t, ..m }, den); t = t + 1.0 / 60.0 }
+    let low = Pose {}
+    for i in 0u64..120u64 { low = explore(mut s, Sample { time: t, typed: i % 6 == 0, ..m }, den); t = t + 1.0 / 60.0 }
+    assert s.shy.hiding == tucked && low.sunk > 30.0 && low.sunk < 40.0
+    let last = low.y
+    for _ in 0..120 {
+        let f = explore(mut s, Sample { time: t, x: 520.0, ..m }, den)
+        assert (f.y - last).abs() < 30.0
+        last = f.y
+        t = t + 1.0 / 60.0
+        if s.mode == resting && s.shy.hiding == out_and_about { break }
+    }
+    assert s.shy.hiding == out_and_about && s.mode == resting && s.on == 9
+}
+
+test "it moves with the window it's behind and leaves when that closes" {
+    let s = State {}
+    let m = desk_at(0.0, 600.0)
+    let _ = wait_for(mut s, 1.0, 30, m)
+    let a = type_for(mut s, 1.5, 120, m)
+    let b = advance(mut s, Sample { time: 3.5, den_left: 340.0, den_right: 940.0, den_top: 620.0, ..m })
+    assert (b.x - a.x - 40.0).abs() < 1.0 && (b.y - a.y - 20.0).abs() < 2.0
+    let _ = wait_for(mut s, 3.52, 5, Sample { den: 0, ..m })
+    assert s.hiding == out_and_about
 }
 
 test "reduced motion disables tumbles and long gaps reset transient reactions" {
@@ -150,12 +383,12 @@ test "the gait turns upscreen and comes to rest before sitting" {
     let f = Pose {}
     for i in 0..=60 {
         let t = i.to_f64()/60.0
-        f = advance(mut s, Sample { time: t, x: 300.0, y: 200.0 + t * 200.0 })
+        f = advance(mut s, Sample { time: t, x: 300.0, y: 100.0 + t * 600.0 })
     }
     assert (f.yaw - 0.83).cos() < -0.95
     assert f.stride > 0.9
-    for i in 1..=40 {
-        f = advance(mut s, sample(1.0 + i.to_f64()/10.0, 300.0))
+    for i in 1..=50 {
+        f = advance(mut s, Sample { time: 1.0 + i.to_f64()/10.0, x: 300.0, y: 700.0 })
     }
     assert f.sit == 1.0 && f.sleep == 0.0
     assert f.stride < 0.01 && f.yaw.abs() < 0.01
@@ -175,4 +408,151 @@ test "60 Hz and 120 Hz land the same roll at the same time" {
         assert angle > 1.7 && angle < 1.8
         assert last == 0.0
     }
+}
+
+// 48-point pet on a 1440 by 900 display, with the pointer parked out of reach.
+priv fn desk(time: f64) -> Sample { Sample { time, x: 1400.0, y: 880.0 } }
+priv fn run(mut s: Life, w: [Ledge], from: f64, seconds: f64) -> Pose {
+    let f = wander(mut s, desk(from), w)
+    for i in 1..=(seconds * 60.0).to_u64() { f = wander(mut s, desk(from + i.to_f64() / 60.0), w) }
+    f
+}
+priv fn perched_on(s: Life, id: u32) -> bool { s.on == id && (s.mode == resting || s.mode == walking) }
+
+test "only the uncovered part of a window can be stood on" {
+    let w = [Ledge { id: 1, left: 300.0, right: 600.0, bottom: 100.0, top: 500.0 },
+             Ledge { id: 2, left: 100.0, right: 900.0, bottom: 50.0, top: 400.0 }]
+    let m = desk(0.0)
+    let .Some(p) = span(m, w, 2, 200.0) else { assert false; return }
+    assert p.left == 100.0 && p.right == 300.0 && p.top == 400.0
+    assert span(m, w, 2, 450.0) is .None
+    let .Some(q) = span(m, w, 2, 700.0) else { assert false; return }
+    assert q.left == 600.0 && q.right == 900.0
+    assert span(m, w, 1, 450.0) is .Some(_)
+    let high = [Ledge { id: 3, left: 0.0, right: 1440.0, bottom: 0.0, top: 890.0 }]
+    assert span(m, high, 3, 500.0) is .None
+    assert span(m, high, floor_id, 500.0) is .Some(_)
+}
+
+test "the Dock stands on the floor but windows pass in front of it" {
+    let w = [Ledge { id: dock_id, left: 500.0, right: 900.0, bottom: 0.0, top: 60.0 },
+             Ledge { id: 1, left: 100.0, right: 300.0, bottom: -50.0, top: 300.0 }]
+    let .Some(p) = span(desk(0.0), w, floor_id, 200.0) else { assert false; return }
+    assert p.left == 0.0 && p.right == 500.0
+    assert span(desk(0.0), w, floor_id, 700.0) is .None
+}
+
+test "it drops in, lands on a window, rides it, then falls when it closes" {
+    let w = [Ledge { id: 7, left: 0.0, right: 1440.0, bottom: 100.0, top: 400.0 }]
+    let s = Life {}
+    let f = run(mut s, w, 0.0, 1.5)
+    assert perched_on(s, 7) && (f.y - 400.0 - 48.0 * foot).abs() < 0.01
+    rest(mut s, desk(1.5), standing, 9.0)
+    let x = f.x
+    for i in 1..=30 {
+        let d = i.to_f64() * 3.0
+        w[0] = Ledge { id: 7, left: d, right: 1440.0 + d, bottom: 100.0 + d, top: 400.0 + d }
+        f = wander(mut s, desk(1.5 + i.to_f64() / 60.0), w)
+    }
+    assert s.on == 7 && (f.x - x - 90.0).abs() < 0.01 && (f.y - 490.0 - 48.0 * foot).abs() < 0.01
+    let none = Vec.new<Ledge>()
+    f = wander(mut s, desk(2.02), none)
+    assert s.mode == startled && f.alarm == 1.0
+    f = run(mut s, none, 2.04, 1.5)
+    assert s.on == floor_id && f.dizzy > 0.0 && (f.y - 48.0 * foot).abs() < 0.01
+}
+
+test "a smooth drag in either direction keeps the pet aboard" {
+    for way in [-1.0f64, 1.0] {
+        let w = [Ledge { id: 7, left: 200.0, right: 1240.0, bottom: 100.0, top: 400.0 }]
+        let s = Life {}
+        run(mut s, w, 0.0, 1.5)
+        rest(mut s, desk(1.5), standing, 9.0)
+        for i in 1..=90 {
+            let u = ease(i.to_f64() / 78.0)
+            let d = way * 170.0 * u
+            let up = 400.0 - 45.0 * (u * 3.14159265).sin()
+            w[0] = Ledge { id: 7, left: 200.0 + d, right: 1240.0 + d, bottom: 100.0, top: up }
+            wander(mut s, desk(1.5 + i.to_f64() / 60.0), w)
+            assert s.on == 7 && s.mode == resting
+        }
+    }
+}
+
+test "shaking a window throws the pet off" {
+    let w = [Ledge { id: 7, left: 0.0, right: 1440.0, bottom: 100.0, top: 400.0 }]
+    let s = Life {}
+    run(mut s, w, 0.0, 1.5)
+    rest(mut s, desk(1.5), standing, 9.0)
+    let thrown = false
+    for i in 1..=60 {
+        let d = (i.to_f64() * 0.5).sin() * 70.0
+        w[0] = Ledge { id: 7, left: d, right: 1440.0 + d, bottom: 100.0, top: 400.0 }
+        wander(mut s, desk(1.5 + i.to_f64() / 60.0), w)
+        if s.mode == falling { thrown = true }
+    }
+    assert thrown
+}
+
+test "it climbs a window that is too tall to jump on" {
+    let w = [Ledge { id: 4, left: 500.0, right: 1000.0, bottom: 20.0, top: 600.0 }]
+    let s = Life {}
+    run(mut s, w, 0.0, 2.0)
+    s.on = floor_id
+    s.x = 300.0
+    s.along = 300.0
+    s.target = 4
+    s.edge = -1.0
+    walk(mut s, desk(2.0), w, 500.0 - 48.0 * hug, to_climb)
+    let steepest = 0.0
+    for i in 1..=1500 {
+        let f = wander(mut s, desk(2.0 + i.to_f64() / 60.0), w)
+        if s.mode == climbing {
+            steepest = std.num.max(steepest, f.tilt)
+            assert (f.x - 500.0 + 48.0 * hug).abs() < 0.01
+        }
+        if perched_on(s, 4) { break }
+    }
+    assert perched_on(s, 4) && steepest > 1.55
+}
+
+test "reduced motion sits still and settles without falling" {
+    let w = [Ledge { id: 7, left: 0.0, right: 1440.0, bottom: 100.0, top: 400.0 }]
+    let s = Life {}
+    let m = Sample { reduced: true, ..desk(1.0) }
+    let f = wander(mut s, m, w)
+    assert s.on == 7 && f.sit == 1.0 && f.stride == 0.0 && f.tilt == 0.0
+    let none = Vec.new<Ledge>()
+    f = wander(mut s, Sample { reduced: true, ..desk(1.1) }, none)
+    assert s.on == floor_id && (f.y - 48.0 * foot).abs() < 0.01
+}
+
+// Twenty minutes per seed among windows that move, close and reopen. It must stay on
+// screen, never jump between frames and get round to every kind of behavior.
+test "a long life on a busy desktop stays continuous and in bounds" {
+    let seen = [false, false, false, false, false, false, false, false, false]
+    let highest = 0.0
+    for seed in [1u64, 77, 4242] {
+        let s = Life { seed }
+        let last = Pose {}
+        for i in 0..72000u64 {
+            let t = i.to_f64() / 60.0
+            let sway = (t * 0.21).sin() * 60.0
+            let w = Vec.new<Ledge>()
+            w.push(Ledge { id: dock_id, left: 420.0, right: 1020.0, bottom: 0.0, top: 60.0 })
+            if (i / 2400) % 5 != 4 { w.push(Ledge { id: 1, left: 80.0 + sway, right: 520.0 + sway, bottom: 90.0, top: 380.0 }) }
+            w.push(Ledge { id: 2, left: 700.0, right: 1100.0, bottom: 60.0, top: 300.0 + sway })
+            if (i / 3100) % 4 != 3 { w.push(Ledge { id: 3, left: 430.0, right: 900.0, bottom: 200.0, top: 610.0 }) }
+            w.push(Ledge { id: 4, left: 1050.0, right: 1400.0, bottom: 420.0, top: 760.0 })
+            let f = wander(mut s, Sample { time: t, x: 700.0 + sway, y: 450.0 }, w)
+            assert f.x >= 0.0 && f.x <= 1440.0 && f.y >= 10.0 && f.y <= 960.0
+            if i > 0 { assert (f.x - last.x).abs() < 30.0 && (f.y - last.y).abs() < 30.0 }
+            assert f.side != 0.0 && f.sunk >= 0.0
+            seen[s.mode.to_u64()] = true
+            highest = std.num.max(highest, if s.mode == resting { f.y } else { 0.0 })
+            last = f
+        }
+    }
+    for mode in 0..9 { assert seen[mode] }
+    assert highest > 700.0
 }

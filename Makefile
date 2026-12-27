@@ -57,3 +57,12 @@ test: check sheet
 gifs: .build/preview
 	@mkdir -p dist/animation
 	.build/preview dist/animation 50 384 gif
+
+.build/world: scripts/world.m macos/Render.h $(RENDER)
+	clang $(CFLAGS) scripts/world.m $(RENDER) -framework Foundation -framework CoreGraphics -framework ImageIO \
+		-framework AVFoundation -framework CoreMedia -framework CoreVideo -o $@
+
+.PHONY: world
+world: .build/world
+	@mkdir -p dist
+	.build/world dist/DesktopDudes-Explore.mp4 50 0 2026

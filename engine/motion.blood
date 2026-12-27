@@ -15,6 +15,12 @@ pub struct Sample {
     scrolled: bool = false
     typed: bool = false
     reduced: bool = false
+    // The window being typed in, if any. Its position and size, and a number to tell it apart.
+    den: u32 = 0
+    den_left: f64 = 0.0
+    den_bottom: f64 = 0.0
+    den_right: f64 = 0.0
+    den_top: f64 = 0.0
 }
 
 // Zero is a valid initial state, including after a change of display.
@@ -42,6 +48,35 @@ pub struct State {
     sit: f64 = 0.0
     nap: f64 = 0.0
     alternate: bool = false
+    // It has legs of its own: where it's going is not where the pointer is.
+    vx: f64 = 0.0
+    vy: f64 = 0.0
+    running: bool = false
+    noticed: f64 = 0.0
+    stopped: f64 = 0.0
+    owed_until: f64 = 0.0
+    turned: f64 = 0.0
+    heading: f64 = 0.0
+    gaze: f64 = 0.0
+    nod: f64 = 0.0
+    // Out from under your fingers. See hide.blood.
+    hiding: u32 = 0
+    keys: u32 = 0
+    last_typed: f64 = 0.0
+    den: u32 = 0
+    edge: f64 = 0.0
+    out: f64 = 0.0
+    spot: f64 = 0.0
+    from_x: f64 = 0.0
+    from_y: f64 = 0.0
+    since: f64 = 0.0
+    length: f64 = 0.0
+    cover: f64 = 0.0
+    duck_until: f64 = 0.0
+    shuffles: u32 = 0
+    place: u32 = 0
+    typed_x: f64 = 0.0
+    typed_y: f64 = 0.0
 }
 
 @repr(C)
@@ -61,6 +96,21 @@ pub struct Pose {
     sleep: f64 = 0.0
     hidden: bool = false
     reduced: bool = false
+    // Exploring only. Tilt turns the whole pet on screen, counterclockwise. Sunk is
+    // how much of it is behind the ledge, in 1/100 pet sizes.
+    tilt: f64 = 0.0
+    squash: f64 = 0.0
+    sunk: f64 = 0.0
+    gaze: f64 = 0.0
+    nod: f64 = 0.0
+    alarm: f64 = 0.0
+    stretch: f64 = 0.0
+    aloft: bool = false
+    perched: bool = false
+    // Peeking round the side of something: show only what's to the right (1) or left (-1)
+    // of an upright edge, this far from the centre in 1/100 pet sizes.
+    clip: f64 = 0.0
+    clip_at: f64 = 0.0
 }
 
 priv fn unit(n: f64) -> f64 { std.num.clamp(n, 0.0, 1.0) }
@@ -93,30 +143,107 @@ priv fn shake(mut s: State, m: Sample) {
     }
 }
 
+// How far the pointer may wander, in pet sizes, before it's worth getting up for.
+priv const leash: f64 = 1.4
+priv const bend: f64 = 0.83
+
+@derive(Copy)
+priv struct Spot { x: f64, y: f64 }
+
+// Beside the pointer, on the side the pet is already on unless there's no room.
+priv fn beside(mut s: State, m: Sample, gap: f64, rise: f64) -> Spot {
+    let z = m.size
+    let dx = s.x - m.x
+    if dx.abs() > z * 0.45 { s.side = if dx < 0.0 { -1.0 } else { 1.0 } }
+    if m.x > m.right - z * 1.6 { s.side = -1.0 }
+    if m.x < m.left + z * 1.6 { s.side = 1.0 }
+    let margin = z * 0.72
+    Spot {
+        x: std.num.clamp(m.x + s.side * gap * z, m.left + margin, m.right - margin)
+        y: std.num.clamp(m.y + rise * z, m.bottom + margin, m.top - margin)
+    }
+}
+
+// Pick up speed, lean into the turns, and brake in time to stop beside the pointer.
+priv fn chase(mut s: State, m: Sample, to: Spot, dt: f64) {
+    let z = m.size
+    let dx = to.x - s.x
+    let dy = to.y - s.y
+    let distance = (dx * dx + dy * dy).sqrt()
+    let speed = (s.vx * s.vx + s.vy * s.vy).sqrt()
+    if distance < z * 0.06 || (distance < z * 0.22 && speed < z * 1.6) {
+        s.running = false
+        s.stopped = m.time
+        s.vx = 0.0
+        s.vy = 0.0
+        return
+    }
+    let far = distance / z
+    // A long way off it sprints, so a big display doesn't leave it behind for long.
+    let cruise = std.num.min(6.0 + far * 1.3, 11.0) + std.num.max(0.0, far - 9.0) * 0.8
+    let brake = (2.0 * 24.0 * far).sqrt()
+    let want = std.num.min(cruise, brake) * z
+    let ax = dx / distance * want - s.vx
+    let ay = dy / distance * want - s.vy
+    let change = (ax * ax + ay * ay).sqrt()
+    let most = (if want < speed { 60.0 } else { 30.0 + far }) * z * dt
+    let part = if change > most { most / change } else { 1.0 }
+    s.vx = s.vx + ax * part
+    s.vy = s.vy + ay * part
+    // Never step past the spot itself.
+    let step = (s.vx * s.vx + s.vy * s.vy).sqrt() * dt
+    let keep = if step > distance { distance / step } else { 1.0 }
+    s.x = s.x + s.vx * dt * keep
+    s.y = s.y + s.vy * dt * keep
+}
+
 priv fn advance(mut s: State, m: Sample) -> Pose {
-    let reset = !s.ready || m.time - s.time > 0.5 || m.time < s.time
-    if reset {
+    let z = m.size
+    if !s.ready || m.time - s.time > 0.5 || m.time < s.time {
+        // After a pause or a change of display it sets off from where it was, or from
+        // the nearest edge. Only a brand new pet starts out beside the pointer.
+        let fresh = s.x == 0.0 && s.y == 0.0
+        let margin = z * 0.72
         s = State {
-            ready: true, time: m.time, mouse_x: m.x, mouse_y: m.y,
-            side: 1.0, last_active: m.time, turn_time: m.time, extreme: m.x
+            ready: true, time: m.time, mouse_x: m.x, mouse_y: m.y, side: s.side, alternate: s.alternate,
+            x: std.num.clamp(s.x, m.left + margin, m.right - margin)
+            y: std.num.clamp(s.y, m.bottom + margin, m.top - margin)
+            last_active: m.time, turn_time: m.time, extreme: m.x
         }
+        if fresh {
+            s.x = m.x + 1.0
+            s.side = 1.0
+            let spot = beside(mut s, m, 0.80, 0.49)
+            s.x = spot.x
+            s.y = spot.y
+        }
+        if s.side == 0.0 { s.side = 1.0 }
+        s.turned = s.side
+        s.heading = -s.side * bend
     }
     let dt = m.time - s.time
     let moved = m.x != s.mouse_x || m.y != s.mouse_y
     let pointer_active = moved || m.clicked || m.scrolled
     if pointer_active || m.typed { s.last_active = m.time }
-    if m.typed { s.hide_until = m.time + 1.2 }
+    if m.typed && m.reduced { s.hide_until = m.time + 1.2 }
     if pointer_active { s.hide_until = 0.0 }
-    let travel_x = m.x - s.mouse_x
-    let travel_y = m.y - s.mouse_y
     if !m.reduced { shake(mut s, m) }
     s.time = m.time
     s.mouse_x = m.x
     s.mouse_y = m.y
+    let dizzy = if m.reduced { 0.0 } else { unit((s.dizzy_end - m.time) / 1.6) }
+    if m.reduced { s.hiding = out_and_about } else if hide(mut s, m, dt, pointer_active) is .Some(pose) { return pose }
+
+    let spot = beside(mut s, m, 0.80, 0.49)
+    let away = ((spot.x - s.x) * (spot.x - s.x) + (spot.y - s.y) * (spot.y - s.y)).sqrt() / z
+    let over = ((m.x - s.x) * (m.x - s.x) + (m.y - s.y) * (m.y - s.y)).sqrt() / z < 0.45
+    // Close by, a click gets a paw at once. Further off, it comes running with one.
     if m.clicked {
-        s.alternate = !s.alternate
-        s.paw_end = m.time + 0.38
-        s.roll_end = 0.0
+        if away < leash && !s.running {
+            s.alternate = !s.alternate
+            s.paw_end = m.time + 0.38
+            s.roll_end = 0.0
+        } else { s.owed_until = m.time + 2.5 }
     }
     // A trackpad sends many events per gesture. Finish each revolution before
     // allowing a new one, even after the user stops scrolling.
@@ -124,8 +251,41 @@ priv fn advance(mut s: State, m: Sample) -> Pose {
         s.roll_end = m.time + 0.72
     }
 
-    let idle = m.time - s.last_active
-    let dizzy = if m.reduced { 0.0 } else { unit((s.dizzy_end - m.time) / 1.6) }
+    let bored = away < leash && !over && m.time > s.owed_until
+    if m.reduced {
+        // No running about: reappear beside the pointer once it has settled.
+        s.running = false
+        s.vx = 0.0
+        s.vy = 0.0
+        if away > leash && m.time - s.last_active > 0.35 {
+            s.x = spot.x
+            s.y = spot.y
+        }
+    } else if s.running {
+        // Short, even steps, whatever the display's refresh rate.
+        let steps = std.num.max((dt * 120.0).ceil(), 1.0).to_u64()
+        for _ in 0..steps {
+            if s.running { chase(mut s, m, spot, dt / steps.to_f64()) }
+        }
+        if dizzy > 0.0 { s.running = false; s.vx = 0.0; s.vy = 0.0; s.noticed = 0.0 }
+        if !s.running && m.time < s.owed_until && dizzy == 0.0 {
+            s.alternate = !s.alternate
+            s.paw_end = m.time + 0.38
+            s.owed_until = 0.0
+        }
+    } else if bored || dizzy > 0.0 {
+        s.noticed = 0.0
+    } else {
+        // Notice first, then gather itself, then go.
+        if s.noticed == 0.0 { s.noticed = m.time }
+        let wait = if over { 0.45 } else if m.time < s.owed_until { 0.08 } else { 0.16 }
+        if m.time - s.noticed >= wait && s.sit < 0.3 && m.time >= s.paw_end {
+            s.running = true
+            s.noticed = 0.0
+        }
+    }
+
+    let idle = if s.running || s.noticed > 0.0 { 0.0 } else { m.time - std.num.max(s.last_active, s.stopped) }
     let paw = unit((s.paw_end - m.time) / 0.38)
     let reach = if dizzy > 0.0 { 0.0 } else { ease(paw * 1.7) * ease((1.0 - paw) * 3.8) }
     let turn = unit((s.roll_end - m.time) / 0.72)
@@ -133,54 +293,58 @@ priv fn advance(mut s: State, m: Sample) -> Pose {
         ease(1.0 - turn) * 6.283185307
     }
 
-    // Keep the companion on the same side until the opposite side has room.
-    let size = m.size
-    if m.x > m.right - size * 1.45 { s.side = -1.0 }
-    if m.x < m.right - size * 2.0 { s.side = 1.0 }
-    let margin = size * 0.72
-    let gap = size * (0.80 - 0.38 * reach)
-    let target_x = std.num.clamp(m.x + s.side * gap, m.left + margin, m.right - margin)
-    let target_y = std.num.clamp(m.y + size * (0.49 - 0.17 * reach), m.bottom + margin, m.top - margin)
-    let dx = target_x - s.x
-    let dy = target_y - s.y
-    let distance = (dx * dx + dy * dy).sqrt()
-    let snap = reset || m.reduced || distance > size * 5.0 || distance < 0.1
-    let follow = if snap { 1.0 } else { 1.0 - (-dt * (20.0 + 38.0 * reach)).exp() }
-    s.x = s.x + dx * follow
-    s.y = s.y + dy * follow
-    // Cap the lag when the cursor catches up or the pet changes sides.
-    let clear = size * (0.65 - reach * 0.25)
-    if (s.x - m.x) * s.side < clear {
-        s.x = m.x + s.side * clear
-    }
-
-    // Time-based steering along the shortest arc. A full stride advances
-    // with distance, so coasting to a halt doesn't leave feet pedalling.
-    let travel = (travel_x * travel_x + travel_y * travel_y).sqrt()
-    let motion = if m.reduced || dt <= 0.0 || travel > size * 5.0 { 0.0 } else {
-        unit(travel / (size * dt * 3.5))
-    }
+    // The paws follow the ground covered, not the pointer.
+    let speed = (s.vx * s.vx + s.vy * s.vy).sqrt() / z
     let smoothing = 1.0 - (-dt * 14.0).exp()
-    s.stride = s.stride + (motion - s.stride) * smoothing
-    let walking = s.stride * (1.0 - reach)
-    if walking > 0.01 {
-        s.gait = s.gait + dt * (7.0 + 16.0 * walking)
+    s.stride = s.stride + (unit(speed / 3.5) - s.stride) * smoothing
+    if s.stride > 0.01 {
+        s.gait = s.gait + dt * (7.0 + 10.0 * s.stride + 0.9 * std.num.min(speed, 12.0))
         if s.gait >= 6.283185307 { s.gait = s.gait - 6.283185307 }
     }
-    let heading = if motion > 0.15 && !m.clicked {
-        std.f64.atan2(travel_x, -travel_y) + s.side * 0.83
-    } else { 0.0 }
-    let delta = heading - s.yaw
-    s.yaw = s.yaw + std.f64.atan2(delta.sin(), delta.cos()) * smoothing
-    s.yaw = std.f64.atan2(s.yaw.sin(), s.yaw.cos())
+    // Turn by the shortest way. At rest, face the pointer.
+    s.turned = s.turned + std.num.clamp(s.side - s.turned, -dt * 9.0, dt * 9.0)
+    let course = if speed > 0.8 { std.f64.atan2(s.vx, -s.vy) } else { -s.side * bend }
+    let off = course - s.heading
+    s.heading = s.heading + std.f64.atan2(off.sin(), off.cos()) * smoothing
+    s.heading = std.f64.atan2(s.heading.sin(), s.heading.cos())
+    let shown = if s.turned.abs() < 0.04 { 0.04 } else { s.turned }
+    if m.reduced {
+        s.turned = s.side
+        shown = s.side
+        s.heading = -s.side * bend
+        s.stride = 0.0
+    }
+    let twist = s.heading + shown * bend
+    let yaw = std.f64.atan2(twist.sin(), twist.cos())
+
+    // Its eyes go where the pointer goes, long before its feet do.
+    let look = !m.reduced && !s.running && dizzy == 0.0 && s.nap < 0.1 && reach == 0.0
+    let dx = (m.x - s.x) / z
+    let dy = (m.y - s.y) / z
+    let gaze = if look { std.num.clamp(std.f64.atan2(dx, 1.4) + shown * 0.57, -0.7, 0.7) * unit((dx * dx + dy * dy).sqrt() - 0.95) } else { 0.0 }
+    let nod = if look { std.num.clamp(-(dy + 0.49) * 0.13, -0.34, 0.26) } else { 0.0 }
+    s.gaze = s.gaze + (gaze - s.gaze) * unit(dt * 9.0)
+    s.nod = s.nod + (nod - s.nod) * unit(dt * 9.0)
+
     let rise = if m.reduced { 1.0 } else { unit(dt * 6.0) }
-    s.sit = if idle > 3.0 { ease((idle - 3.0) / 0.65) } else { std.num.max(0.0, s.sit - rise) }
+    s.sit = if idle > 3.0 { std.num.max(s.sit, ease((idle - 3.0) / 0.65)) } else { std.num.max(0.0, s.sit - rise) }
     s.nap = if idle > 8.0 { ease((idle - 8.0) / 0.50) } else { std.num.max(0.0, s.nap - rise) }
+
+    // Pounce to meet the pointer with a paw, then settle down beside it.
+    if reach > 0.0 && !m.reduced {
+        let part = 1.0 - (-dt * 14.0).exp()
+        s.x = s.x + (spot.x - s.x) * part
+        s.y = s.y + (spot.y - s.y) * part
+    }
+    let touch = beside(mut s, m, 0.42, 0.32)
+    let crouch = if m.reduced { 0.0 } else if s.noticed > 0.0 && !over { ease((m.time - s.noticed) / 0.16) * 0.5 }
+                 else if s.stopped > 0.0 { ease((0.26 - (m.time - s.stopped)) / 0.26) * 0.55 } else { 0.0 }
     Pose {
-        x: s.x, y: s.y, time: m.time, side: s.side, spin, reach, dizzy,
-        stride: if m.reduced { 0.0 } else { walking },
-        gait: s.gait, yaw: if m.reduced { 0.0 } else { s.yaw },
+        x: s.x + (touch.x - s.x) * reach, y: s.y + (touch.y - s.y) * reach,
+        time: m.time, side: shown, spin, reach, dizzy,
+        stride: s.stride * (1.0 - reach), gait: s.gait, yaw,
         sit: s.sit, sleep: s.nap, alternate: s.alternate,
+        gaze: s.gaze, nod: s.nod, squash: crouch,
         hidden: m.time < s.hide_until, reduced: m.reduced
     }
 }

@@ -1,0 +1,697 @@
+/// Somebody Lives Here: a DesktopDudes trailer. You're at this screen all day; then someone moves in.
+/// The app's own engine acts and its renderer draws (trailer/home_bake.m in the DesktopDudes
+/// repository). Stage 960 x 540 points, 64.8 s, 27 bars at 100 BPM.
+namespace bloodshot.desktopdudes_home
+
+priv const DIR: str = "target/desktopdudes_home_art"
+priv const INK: ui.Color = ui.Color.srgb(33u8, 29u8, 49u8, 1.0)
+priv const CREAM: ui.Color = ui.Color.srgb(255u8, 245u8, 220u8, 1.0)
+
+// Image slots.
+priv const SKY: u32 = 1u32 // to 12, one per scene
+priv const POINTER: u32 = 15u32
+priv const SHADE: u32 = 16u32
+priv const CARET: u32 = 17u32
+priv const TICK: u32 = 18u32
+priv const FEED: u32 = 19u32
+priv const DRAFT: u32 = 20u32 // to 23
+priv const LINES: u32 = 25u32 // to 36
+priv const WINDOWS: u32 = 40u32 // four per scene, to 87
+priv const BARS: u32 = 90u32 // to 101
+priv const MENU: u32 = 102u32 // then its three pet rows, lit
+
+priv const SCENES: u64 = 12
+/// Scene starts, in beats of 600 ms.
+priv const CUTS: [u64; 12] = [0, 16, 24, 32, 40, 44, 52, 60, 68, 80, 88, 96]
+priv const END: u64 = 108
+priv const WIDE: u64 = 26
+
+/// Moments inside scenes, in milliseconds. home_bake directs the same ones.
+priv const TAPS: [u64; 4] = [1200, 1800, 2400, 3600]
+priv const FLICKS: [u64; 3] = [600, 1800, 3000]
+
+priv fn beat(n: u64) -> u64 { bloodshot.ms(n * 600) }
+
+/// A baked clip: the pet's picture, and a 120 Hz track of pointer x, y, pet x, y, press,
+/// then x, y, width, height and visibility for four windows, and one number of the scene's own.
+priv struct Clip { name: str, plate: bloodshot.VideoPlate, half: f32, rows: Vec<f32> }
+
+priv fn Clip.at(c: Clip, t: f32, col: u64) -> f32 {
+    let n = c.rows.len() / WIDE
+    let u = std.num.clamp(t * 120.0, 0.0, (n - 1).to_f32())
+    let i = std.num.min(u.to_u64(), n - 2)
+    let f = u - i.to_f32()
+    c.rows[i * WIDE + col] * (1.0 - f) + c.rows[i * WIDE + WIDE + col] * f
+}
+
+/// A headline baked as a picture, with the edges its words are cut at.
+priv struct Phrase { pt: f32, advance: f32, w: f32, h: f32, cuts: Vec<f32> }
+/// One line of the late-night draft, with the edge after each letter.
+priv struct Typed { w: f32, edges: Vec<f32> }
+
+priv struct Trailer {
+    arrive: Clip, dash: Clip, tap: Clip, roll: Clip, ride: Clip, oops: Clip
+    shake: Clip, peek: Clip, hush: Clip, nap: Clip, choose: Clip
+    pip: Clip, maple: Clip, mochi: Clip
+    words: Vec<Phrase>
+    draft: Vec<Typed>
+}
+
+@derive(Copy)
+priv struct Now { t_ns: u64, t: f32, pic_ns: u64 }
+
+priv fn local(sample: bloodshot.Sample, start: u64) -> Now {
+    let t_ns = if sample.t_ns > start { sample.t_ns - start } else { 0 }
+    let first = start * 60 / 1_000_000_000
+    let f = if sample.frame > first { sample.frame - first } else { 0 }
+    // Hold one baked picture through the shutter. Its position still blurs.
+    Now { t_ns, t: bloodshot.secs(t_ns), pic_ns: (f * 1_000_000_000 + 500_000_000) / 60 }
+}
+
+priv fn spill(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, r: ui.Rect) {
+    if r.x >= 0.0 && r.y >= 0.0 && r.right() <= 960.0 && r.bottom() <= 540.0 { return }
+    let box = stage.place_bleed(mut v, key, r.x, r.y, r.w, r.h)
+    v.end(move box)
+}
+
+priv fn spill_sky(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage) {
+    let box = stage.place_bleed(mut v, "sky", -1300.0, -900.0, 3600.0, 2400.0)
+    let over = v.style(ui.Style { overlay: true })
+    v.stack("reach", ui.Box { style: over, w: ui.Sizing.Fixed { pt: 3600.0 }, h: ui.Sizing.Fixed { pt: 2400.0 } }) { mut _v => () }
+    v.end(move box)
+}
+
+/// The desktop: landscape, menu bar and windows, back to front.
+priv fn desktop(mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, c: Clip, scene: u64, ground: ui.Color, now: Now) {
+    let z = 1.03 + 0.004 * now.t
+    let r = ui.Rect.new((960.0 - 960.0 * z) * 0.5, (540.0 - 540.0 * z) * 0.7, 960.0 * z, 540.0 * z)
+    spill_sky(mut v, mut stage)
+    stage.image(SKY + scene.to_u32(), r, 1.0)
+    stage.plate_ground(ui.Rect.new(0.0, 0.0, 960.0, 540.0), ground)
+    stage.bleed_begin(v)
+    stage.image(BARS + scene.to_u32(), ui.Rect.new(0.0, 0.0, 960.0, 27.0), 1.0)
+    for k in 0..4 {
+        let j = 3 - k
+        let base = 5 + 5 * j
+        let shown = c.at(now.t, base + 4)
+        if shown > 0.0 && c.rows[base + 2] > 0.0 {
+            let w = ui.Rect.new(c.at(now.t, base), c.at(now.t, base + 1), c.rows[base + 2], c.rows[base + 3])
+            let move_in = bloodshot.gpu.LayerTransform.about(w.x + w.w * 0.5, w.y + w.h * 0.5).scaled(0.94 + 0.06 * shown).faded(shown)
+            stage.layer_begin(v, move_in)
+            stage.image(WINDOWS + (scene * 4 + j).to_u32(), w, 1.0)
+            stage.layer_effect(bloodshot.gpu.LayerEffect.drop_shadow(bloodshot.gpu.DropShadow {
+                radius_px: 48.0, dy_px: 22.0, tint: ui.Color.srgb(24u8, 10u8, 36u8, 0.42)
+            }))
+            stage.layer_end(v)
+        }
+    }
+    stage.bleed_end(v)
+}
+
+priv fn pet(mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, c: Clip, now: Now) {
+    let r = ui.Rect.new(c.at(now.t, 2) - c.half, c.at(now.t, 3) - c.half, 2.0 * c.half, 2.0 * c.half)
+    spill(mut v, mut stage, c.name, r)
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity())
+    stage.video(c.plate, now.pic_ns, r, 1.0)
+    stage.layer_end(v)
+}
+
+priv fn pointer(mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, c: Clip, now: Now) {
+    let x = c.at(now.t, 0)
+    let y = c.at(now.t, 1)
+    // The artwork's hotspot is (8, 8) in a 48 x 60 cell.
+    let r = ui.Rect.new(x - 8.0, y - 8.0, 48.0, 60.0)
+    spill(mut v, mut stage, "pointer", r)
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform.about(x, y).scaled(1.0 - 0.14 * c.at(now.t, 4)))
+    stage.image(POINTER, r, 1.0)
+    stage.layer_end(v)
+}
+
+/// A centred line. Its words roll up out of the baseline one by one, and it fades away again.
+priv fn line(mut stage: bloodshot.Stage, r: Trailer, which: u64, mid: f32, base: f32, now: Now, at: u64, until: u64) {
+    let p = r.words[which]
+    let gone = bloodshot.ramp(now.t_ns, until, bloodshot.ms(220))
+    if now.t_ns < at || gone >= 1.0 { return }
+    let left = std.f32.round(2.0 * (mid - p.advance * 0.5 - std.f32.ceil(0.25 * p.pt))) * 0.5
+    let top = base - std.f32.round(1.1 * p.pt)
+    for i in 0..p.cuts.len() / 2 {
+        let from = at + bloodshot.ms(85 * i)
+        let shown = bloodshot.ramp(now.t_ns, from, bloodshot.ms(140)) * (1.0 - gone)
+        let drop = (1.0 - bloodshot.spring01(now.t_ns, from, bloodshot.spring_snappy())) * 0.6 * p.pt
+        let slot = ui.Rect.new(left + p.cuts[2 * i], top, p.cuts[2 * i + 1] - p.cuts[2 * i], p.h)
+        stage.image_clipped(LINES + which.to_u32(), ui.Rect.new(left, top + drop, p.w, p.h), slot, shown, true)
+    }
+}
+priv const NEVER: u64 = 900_000_000_000
+
+/// Type that stays put while the camera moves. At night it sits on a darker top edge.
+priv fn shade(mut stage: bloodshot.Stage, now: Now, at: u64, until: u64) {
+    let a = bloodshot.ramp(now.t_ns, at, bloodshot.ms(500)) * (1.0 - bloodshot.ramp(now.t_ns, until, bloodshot.ms(500)))
+    if a > 0.0 { stage.image_clipped(SHADE, ui.Rect.new(0.0, 0.0, 960.0, 190.0), ui.Rect.zero(), a, true) }
+}
+
+priv fn key_ns(from: u64, i: u64) -> u64 { bloodshot.ms(from + i * 60 + (i * 37) % 41) }
+
+/// One or two lines of a draft, typed from some milliseconds into the scene. Zero: already written.
+/// The caret leaves at `until`, for the next line.
+priv fn typing(mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, r: Trailer, now: Now, line: u64, rows: u64, from: u64, until: u64, x: f32, y: f32) {
+    let first = r.draft[line].edges.len() - 1
+    let total = if rows > 1 { first + r.draft[line + 1].edges.len() - 1 } else { first }
+    let n: u64 = if from == 0 { total } else { 0 }
+    while n < total && key_ns(from, n) <= now.t_ns { n += 1 }
+    stage.bleed_begin(v)
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity())
+    let typed: [u64; 2] = [std.num.min(n, first), if n > first { n - first } else { 0 }]
+    for i in 0..rows {
+        let d = r.draft[line + i]
+        let top = y + 42.0 * i.to_f32()
+        if typed[i] > 0 {
+            stage.image_clipped(DRAFT + (line + i).to_u32(), ui.Rect.new(x, top, d.w, 40.0), ui.Rect.new(x, top, d.edges[typed[i]] + 1.0, 40.0), 1.0, false)
+        }
+    }
+    let on = if n > first { 1 } else { 0 }
+    let wave = 0.5 + 0.5 * std.f32.cos(5.236 * now.t)
+    let lit = if n > 0 && n < total { 1.0 } else { std.num.clamp((wave - 0.2) * 1.8, 0.0, 1.0) }
+    if lit > 0.0 && now.t_ns < until {
+        stage.image_clipped(CARET, ui.Rect.new(x + 2.0 + r.draft[line + on].edges[typed[on]], y + 4.0 + 42.0 * on.to_f32(), 2.0, 30.0), ui.Rect.zero(), lit, false)
+    }
+    stage.layer_end(v)
+    stage.bleed_end(v)
+}
+
+/// Each finished job gets its tick on the click.
+priv fn ticks(mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, now: Now) {
+    for i in 0..4 {
+        let at = bloodshot.ms(TAPS[i])
+        if now.t_ns >= at {
+            let grow = 0.4 + 0.6 * bloodshot.spring01(now.t_ns, at, bloodshot.spring_snappy())
+            let y = 201.0 + 52.0 * i.to_f32()
+            stage.layer_begin(v, bloodshot.gpu.LayerTransform.about(601.0, y).scaled(grow))
+            stage.image(TICK, ui.Rect.new(585.0, y - 16.0, 32.0, 32.0), 1.0)
+            stage.layer_end(v)
+        }
+    }
+}
+
+/// The long page, under its title bar.
+priv fn feed(mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, c: Clip, now: Now) {
+    stage.bleed_begin(v)
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity())
+    stage.image_clipped(FEED, ui.Rect.new(170.0, 107.0 - c.at(now.t, 25), 430.0, 2640.0), ui.Rect.new(170.0, 107.0, 430.0, 480.0), 1.0, false)
+    stage.layer_end(v)
+    stage.bleed_end(v)
+}
+
+/// The app's own menu, open from one click to the next.
+priv fn menu(mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, c: Clip, now: Now) {
+    let shown = bloodshot.ramp(now.t_ns, bloodshot.ms(610), bloodshot.ms(70)) * (1.0 - bloodshot.ramp(now.t_ns, bloodshot.ms(2430), bloodshot.ms(110)))
+    if shown <= 0.0 { return }
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity().faded(shown))
+    stage.image(MENU, ui.Rect.new(690.0, 30.0, 236.0, 372.0), 1.0)
+    let row = std.f32.round(c.at(std.num.min(now.t, 2.43), 25)).to_u32()
+    if row > 0u32 { stage.image(MENU + row, ui.Rect.new(695.0, 36.0 + 25.0 * row.to_f32(), 226.0, 25.0), 1.0) }
+    stage.layer_effect(bloodshot.gpu.LayerEffect.drop_shadow(bloodshot.gpu.DropShadow {
+        radius_px: 44.0, dy_px: 20.0, tint: ui.Color.srgb(24u8, 10u8, 36u8, 0.42)
+    }))
+    stage.layer_end(v)
+}
+
+priv fn act(r: Trailer, c: Clip, scene: u64, ground: ui.Color, n: Now, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+    desktop(mut stage, mut v, c, scene, ground, n)
+    if scene == 0 {
+        stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity())
+        shade(mut stage, n, 0, bloodshot.ms(3000))
+        shade(mut stage, n, bloodshot.ms(6000), NEVER)
+        stage.layer_end(v)
+    }
+    match scene {
+        2 => ticks(mut stage, mut v, n)
+        3 => feed(mut stage, mut v, c, n)
+        8 => {
+            typing(mut stage, mut v, r, n, 2, 1, 850, bloodshot.ms(3980), 220.0, 292.0)
+            if n.t_ns >= bloodshot.ms(3980) { typing(mut stage, mut v, r, n, 3, 1, 4000, NEVER, 220.0, 334.0) }
+        }
+        9 => typing(mut stage, mut v, r, n, 0, 2, 0, NEVER, 250.0, 326.0)
+        10 => menu(mut stage, mut v, c, n)
+        _ => ()
+    }
+    pet(mut stage, mut v, c, n)
+    pointer(mut stage, mut v, c, n)
+}
+
+impl bloodshot.Painter for Trailer {
+    fn draw(r: Trailer, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let ms: fn(u64) -> u64 = { n => bloodshot.ms(n) }
+        let night = ui.Color.srgb(22u8, 21u8, 52u8, 1.0)
+        let gold = ui.Color.srgb(255u8, 200u8, 110u8, 1.0)
+        let root = v.style(ui.Style { bg: .Some(INK) })
+        v.stack("root", ui.Box { style: root, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            let scene: u64 = 0
+            for i in 0..SCENES { if sample.t_ns >= beat(CUTS[i]) { scene = i } }
+            let n = local(sample, beat(CUTS[scene]))
+            match scene {
+                0 => act(r, r.arrive, 0, night, n, mut stage, mut v)
+                1 => act(r, r.dash, 1, gold, n, mut stage, mut v)
+                2 => act(r, r.tap, 2, CREAM, n, mut stage, mut v)
+                3 => act(r, r.roll, 3, CREAM, n, mut stage, mut v)
+                4 => act(r, r.ride, 4, gold, n, mut stage, mut v)
+                5 => act(r, r.oops, 5, gold, n, mut stage, mut v)
+                6 => act(r, r.shake, 6, CREAM, n, mut stage, mut v)
+                7 => act(r, r.peek, 7, gold, n, mut stage, mut v)
+                8 => act(r, r.hush, 8, night, n, mut stage, mut v)
+                9 => act(r, r.nap, 9, night, n, mut stage, mut v)
+                10 => act(r, r.choose, 10, CREAM, n, mut stage, mut v)
+                _ => {
+                    desktop(mut stage, mut v, r.pip, 11, CREAM, n)
+                    stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity())
+                    line(mut stage, r, 9, 480.0, 382.0, n, ms(2400), NEVER)
+                    line(mut stage, r, 10, 480.0, 430.0, n, ms(3000), NEVER)
+                    line(mut stage, r, 11, 480.0, 514.0, n, ms(3900), NEVER)
+                    stage.layer_end(v)
+                    pet(mut stage, mut v, r.mochi, n)
+                    pet(mut stage, mut v, r.maple, n)
+                    pet(mut stage, mut v, r.pip, n)
+                    pointer(mut stage, mut v, r.pip, n)
+                }
+            }
+            stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity())
+            match scene {
+                0 => {
+                    line(mut stage, r, 0, 480.0, 82.0, n, ms(700), ms(3100))
+                    line(mut stage, r, 1, 480.0, 84.0, n, ms(6700), NEVER)
+                }
+                2 => line(mut stage, r, 2, 772.0, 118.0, n, ms(3320), NEVER)
+                3 => line(mut stage, r, 3, 745.0, 150.0, n, ms(3050), NEVER)
+                5 => line(mut stage, r, 4, 480.0, 150.0, n, ms(3650), NEVER)
+                6 => line(mut stage, r, 5, 760.0, 300.0, n, ms(2500), NEVER)
+                8 => line(mut stage, r, 6, 480.0, 96.0, n, ms(2450), ms(5700))
+                9 => line(mut stage, r, 7, 480.0, 90.0, n, ms(1900), NEVER)
+                10 => line(mut stage, r, 8, 350.0, 132.0, n, ms(900), NEVER)
+                _ => ()
+            }
+            stage.layer_end(v)
+            // Nights meet mornings through a breath of dark, and the film ends in one.
+            let dark = std.num.max(1.0 - bloodshot.ramp(sample.t_ns, 0, ms(700)), bloodshot.ramp(sample.t_ns, beat(END) - ms(500), ms(480)))
+            if dark > 0.0 {
+                stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity())
+                let _ = bloodshot.draw_panel_spec(mut v, "dark", ui.Rect.new(0.0, 0.0, 960.0, 540.0), bloodshot.PanelSpec { radius: 0.0, fill: ui.Color.srgb(12u8, 11u8, 30u8, dark) })
+                stage.layer_end(v)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- sound
+
+priv const HOME: u8 = 2u8 // D major
+
+/// Plucked strings: a few lonely notes, a tune when somebody moves in, a lullaby, and the tune again.
+priv fn music() -> audio.Buffer {
+    let key = audio.Key.major(HOME)
+    let sc = audio.Score.new(audio.Groove.mpc(100.0, 56.0).with_humanize_ms(5.0), key, beat(END))
+    let soft = audio.Rack.glass_fm_pluck().bright(0.22).warm(0.85)
+    let kit = audio.Rack.braun_kit().warm(0.7).bright(0.3)
+    let sub = audio.Rack.warm_analog_sub()
+    sc.space(1.5, 18.0, 0.55, 0.5)
+    // Bars 1 and 2: the end of a long day.
+    sc.string_plucks(1u32, 1u32, "6.......5.......", "7.......6.......", 3, 0.14, 0.34, 0.40)
+    sc.string_plucks(2u32, 2u32, "4.......2.......", "6.......5.......", 3, 0.14, 0.34, 0.38)
+    // Bar 3: company. Then a question that climbs without landing.
+    sc.string_plucks(3u32, 3u32, "1...5...8.......", "9...7...8.......", 4, 0.18, 0.28, 0.5)
+    sc.string_plucks(4u32, 4u32, "4...6...8...9...", "7...7...8...8...", 4, 0.20, 0.28, 0.52)
+    let chords: [i32; 4] = [1i32, 6i32, 4i32, 5i32]
+    let roots: [str; 4] = ["1.....1...5...1.", "6.....6...3...6.", "4.....4...1...4.", "5.....5...2...5."]
+    let tunes: [str; 8] = [
+        "5.3.5.8...9.8.5.", "8.6.5.3...5.6.5.", "6.8.9.8...6.5.6.", "7.5.9.7...5.6.7."
+        "3...5...8...9.8.", "8.9.8.6...5.3.5.", "4.6.8.6...8.9.8.", "9.7.5.7...9...7."
+    ]
+    let combs: [str; 4] = ["1.5.3.5.1.5.3.5.", "6.3.1.3.6.3.1.3.", "4.1.6.1.4.1.6.1.", "5.2.7.2.5.2.7.2."]
+    // Bars 5 to 12: out in the daylight. It stops dead when the window does.
+    for bar in 5u32..13u32 {
+        let k = ((bar - 5u32) % 8u32).to_u64()
+        let c = k % 4
+        sc.string_plucks(bar, bar, tunes[k], "7.5.6.7...7.6.5.", 4, 0.24, 0.24, 0.58)
+        sc.string_plucks(bar, bar, combs[c], "5.3.4.3.5.3.4.3.", 3, 0.34, 0.30, 0.42)
+        sc.bass(sub, bar, bar, roots[c], "6.....4...5...3.", 2, 14.0)
+        sc.pluck_chord_ns(soft, beat((bar - 1u32).to_u64() * 4), audio.Chord.open_studio(key, chords[c], 4i32), 0.34, 14.0)
+    }
+    sc.drums(kit, .Kick, 5u32, 12u32, "x.....x...x.....", "7.....4...6.....")
+    sc.drums(kit, .Rim, 5u32, 12u32, "....x.......x...", "....5.......6...")
+    sc.drums(kit, .ClosedHat, 5u32, 12u32, "x.x.x.x.x.x.x.xx", "3.4.2.4.3.4.2.43")
+    // A clap under each pair of paws while the jobs get done.
+    sc.drums(kit, .Clap, 7u32, 7u32, "........x...x...", "........4...4...")
+    sc.drums(kit, .Clap, 8u32, 8u32, "x.......x.......", "4.......6.......")
+    // Bar 13: silence, a thud, and two small notes of apology.
+    sc.string_pluck(audio.PluckSpec { at_ns: beat(50) + bloodshot.ms(50), midi: 65.0, vel: 0.8, damping: 0.4, bright: 0.4 })
+    sc.string_pluck(audio.PluckSpec { at_ns: beat(50) + bloodshot.ms(450), midi: 64.0, vel: 0.8, damping: 0.3, bright: 0.4 })
+    // Bars 14 and 15: impatience, then a head going round.
+    sc.string_plucks(14u32, 14u32, "1.1.1.1.2.2.3.3.", "6.4.6.4.6.5.7.6.", 4, 0.66, 0.18, 0.5)
+    sc.drums(kit, .Rim, 14u32, 14u32, "x.x.x.x.x.x.xxxx", "3.3.3.3.4.4.4555")
+    sc.string_plucks(15u32, 15u32, "8..7..6..5..3...", "8..7..7..6..6...", 4, 0.30, 0.24, 0.5)
+    sc.string_plucks(15u32, 15u32, "........1.......", "........7.......", 3, 0.24, 0.30, 0.45)
+    // Bars 16 and 17: on tiptoe.
+    sc.string_plucks(16u32, 16u32, "6...3...5...3...", "9...7...8...6...", 3, 0.60, 0.20, 0.52)
+    sc.string_plucks(17u32, 17u32, "4...6...8...5...", "8...8...9...7...", 4, 0.52, 0.22, 0.55)
+    // Bars 18 to 20: heads down, until somebody bolts and takes the tune along. A note for each peek, then it's back.
+    sc.string_plucks(18u32, 18u32, "1.5.1.5.........", "7.5.6.6.........", 3, 0.50, 0.24, 0.42)
+    sc.string_plucks(18u32, 18u32, "............9...", "............6...", 4, 0.40, 0.22, 0.5)
+    sc.string_plucks(19u32, 19u32, "......6.......8.", "......7.......8.", 4, 0.22, 0.28, 0.5)
+    sc.string_plucks(20u32, 20u32, "........5.6.8.9.", "........6.7.8.8.", 4, 0.22, 0.28, 0.55)
+    // Bars 21 and 22: a lullaby.
+    let rock: [str; 2] = ["1.5.8.5.3.5.8.5.", "4.8.6.8.5.7.9.7."]
+    let sing: [str; 2] = ["5.......3...5...", "6.......5...2..."]
+    for i in 0u32..2u32 {
+        sc.string_plucks(21u32 + i, 21u32 + i, rock[i.to_u64()], "5.3.4.3.4.3.4.3.", 3, 0.16, 0.36, 0.32)
+        sc.pluck(soft, 21u32 + i, 21u32 + i, sing[i.to_u64()], "5.......4...4...", 5)
+    }
+    // Bars 23 and 24: a new morning, one voice at a time.
+    sc.string_plucks(23u32, 23u32, "1.5.3.5.1.5.3.5.", "7.4.5.4.6.4.5.4.", 4, 0.30, 0.26, 0.5)
+    sc.string_plucks(24u32, 24u32, "8.6.5.3...5.6.5.", "8.6.6.6...7.7.7.", 4, 0.24, 0.24, 0.58)
+    sc.string_plucks(24u32, 24u32, combs[1], "5.3.4.3.5.3.4.3.", 3, 0.34, 0.30, 0.42)
+    sc.drums(kit, .ClosedHat, 23u32, 24u32, "x...x...x...x.x.", "2...2...3...3.2.")
+    sc.drums(kit, .Kick, 24u32, 24u32, "x.......x.......", "5.......5.......")
+    // Bar 25: everyone's coming. Bar 26: home.
+    sc.string_plucks(25u32, 25u32, "4.6.8.4.5.7.9.7.", "6.5.6.5.7.6.7.8.", 4, 0.22, 0.26, 0.6)
+    sc.bass(sub, 25u32, 25u32, "4.......5.......", "7.......8.......", 2, 14.0)
+    sc.drums(kit, .Kick, 25u32, 25u32, "x.......x...x.x.", "6.......6...5.6.")
+    sc.drums(kit, .ClosedHat, 25u32, 25u32, "x.x.x.x.x.x.x.x.", "2.3.2.3.3.4.4.5.")
+    sc.drums(kit, .Kick, 26u32, 26u32, "x...............", "8...............")
+    let home = audio.Chord.open_studio(key, 1i32, 4i32)
+    sc.pluck_chord_ns(soft, beat(100), home, 0.7, 16.0)
+    sc.bass_note_ns(sub, beat(100), bloodshot.ms(900), 38.0, 0.5, 0.0)
+    sc.string_plucks(26u32, 26u32, "8...5.8...9.8.5.", "9...6.7...7.6.5.", 4, 0.16, 0.26, 0.58)
+    sc.string_plucks(27u32, 27u32, "6...5...3.......", "5...5...4.......", 4, 0.14, 0.30, 0.44)
+    sc.string_pluck(audio.PluckSpec { at_ns: beat(106), midi: 50.0, vel: 0.5, damping: 0.1, bright: 0.3 })
+    sc.string_pluck(audio.PluckSpec { at_ns: beat(106) + bloodshot.ms(60), midi: 74.0, vel: 0.42, damping: 0.1, bright: 0.4 })
+    sc.bounce_raw(audio.KitBank.empty())
+}
+
+/// A soft paw: felt with a little wood in it.
+priv fn paw(mut tr: audio.sfx.Track, at: u64, pitch: f64, pan: f32, gain: f64) {
+    tr.strike(at, .Felt, 210.0 * pitch, 90.0, 0.5, pan, gain)
+    tr.strike(at, .Wood, 640.0 * pitch, 60.0, 0.5, pan, gain * 0.6)
+}
+priv fn bell(mut tr: audio.sfx.Track, at: u64, pitch: f64, pan: f32, gain: f64) {
+    tr.strike(at, .Bell, 2100.0 * pitch, 320.0, 0.6, pan, gain)
+}
+/// Footsteps from one time to another, crossing the stage.
+priv fn trot(mut tr: audio.sfx.Track, from: u64, to: u64, every: u64, pitch: f64, pan: [f32; 2], gain: f64) {
+    let n = (to - from) / every
+    for i in 0..n {
+        let u = i.to_f32() / std.num.max(n, 1).to_f32()
+        paw(mut tr, bloodshot.ms(from + i * every), pitch * (1.0 + 0.07 * (i % 2).to_f64()), pan[0] * (1.0 - u) + pan[1] * u, gain)
+    }
+}
+
+/// Times below come from the scene log that home_bake prints.
+priv fn soundtrack() -> audio.Buffer {
+    let ms: fn(u64) -> u64 = { n => bloodshot.ms(n) }
+    let tr = audio.sfx.Track.new(beat(END), 48000u32)
+    tr.mix_buffer(music(), 0, -4.0)
+    // Somebody drops in.
+    tr.mouse_click(ms(1720), -0.1, 0.13)
+    tr.sweep(ms(4380), 420.0, 1500.0, 420.0, 1.6, 0.2, 0.15, 0.09)
+    paw(mut tr, ms(4800), 0.72, 0.15, 0.9)
+    bell(mut tr, ms(4830), 1.0, 0.15, 0.16)
+    trot(mut tr, 6100, 7700, 185, 1.1, [0.2f32, -0.1], 0.08)
+    bell(mut tr, ms(7930), 1.12, -0.1, 0.05)
+    // Morning, at a run.
+    trot(mut tr, 9630, 10460, 102, 1.2, [-0.6f32, -0.35], 0.12)
+    tr.sweep(ms(10720), 480.0, 500.0, 1700.0, 1.4, -0.3, 0.0, 0.10)
+    paw(mut tr, ms(11270), 0.85, 0.0, 0.30)
+    trot(mut tr, 11360, 12000, 102, 1.2, [0.0f32, 0.25], 0.12)
+    for i in 0..6 { tr.strike(ms(12080 + 135 * i), .Wood, 900.0 + 60.0 * i.to_f64(), 40.0, 0.7, 0.3, 0.09) }
+    trot(mut tr, 13320, 14300, 140, 1.15, [0.3f32, 0.6], 0.09)
+    // Jobs, done together: a click, a paw, and a note that climbs.
+    for i in 0..4 {
+        let at = beat(24) + ms(TAPS[i])
+        tr.mouse_click(at, 0.15, 0.30)
+        paw(mut tr, at + ms(70), 1.25, 0.3, 0.55)
+        tr.chime(at + ms(80), [1174.66f64, 1318.51, 1479.98, 1760.0][i], 420.0, 0.2, 0.3, if i == 3 { 0.16 } else { 0.10 })
+    }
+    trot(mut tr, 14950, 15390, 88, 1.3, [0.5f32, 0.3], 0.13)
+    bell(mut tr, beat(24) + ms(3700), 1.3, 0.3, 0.12)
+    // The long page: a flick, a tumble, a bell going over and over.
+    trot(mut tr, 19660, 19960, 88, 1.15, [0.6f32, 0.4], 0.14)
+    for i in 0..3 {
+        let at = beat(32) + ms(FLICKS[i])
+        let clicks: u64 = if i == 2 { 9 } else { 5 }
+        let turns: u64 = if i == 2 { 2 } else { 1 }
+        for j in 0..clicks { tr.key_tick(at + ms(j * (46 + 9 * j)), -0.1, 0.07) }
+        for j in 0..turns {
+            tr.sweep(at + ms(720 * j), 640.0, 500.0, 1500.0, 1.3, 0.1, 0.4, 0.11)
+            bell(mut tr, at + ms(240 + 720 * j), 1.0, 0.3, 0.07)
+            paw(mut tr, at + ms(680 + 720 * j), 0.95, 0.3, 0.32)
+        }
+    }
+    // Noon: the window lifts, glides out and comes home again.
+    tr.mouse_click(ms(24200), 0.0, 0.24)
+    tr.sweep(ms(24320), 860.0, 420.0, 950.0, 1.1, -0.3, 0.4, 0.12)
+    tr.sweep(ms(25380), 880.0, 850.0, 420.0, 1.1, 0.4, -0.3, 0.12)
+    bell(mut tr, ms(25220), 0.95, 0.2, 0.09)
+    bell(mut tr, ms(26260), 1.05, -0.2, 0.09)
+    // An honest mistake.
+    tr.mouse_click(ms(28800), -0.1, 0.55)
+    tr.sweep(ms(29130), 540.0, 1900.0, 380.0, 1.5, 0.05, 0.05, 0.13)
+    paw(mut tr, ms(29680), 0.62, 0.05, 1.5)
+    tr.strike(ms(29680), .Wood, 190.0, 180.0, 0.4, 0.05, 1.0)
+    bell(mut tr, ms(29710), 0.9, 0.05, 0.14)
+    for i in 0..7 { tr.chime(ms(29780 + 170 * i), [1567.98f64, 2093.0, 1760.0][i % 3], 240.0, 0.05, if i % 2 == 0 { -0.3 } else { 0.4 }, 0.08) }
+    // Shaken, and seeing stars.
+    for i in 0..8 { tr.sweep(beat(52) + ms(760 + 152 * i), 140.0, 480.0, 1300.0, 1.2, if i % 2 == 0 { -0.35 } else { 0.25 }, if i % 2 == 0 { 0.25 } else { -0.35 }, 0.10) }
+    for i in 0..5 { bell(mut tr, beat(52) + ms(820 + 160 * i), 0.95 + 0.05 * (i % 2).to_f64(), 0.1, 0.06) }
+    for i in 0..9 { tr.chime(beat(52) + ms(1420 + 180 * i), [1567.98f64, 2093.0, 1760.0][i % 3], 240.0, 0.05, if i % 2 == 0 { -0.2 } else { 0.4 }, 0.075) }
+    // Ears, then eyes.
+    bell(mut tr, ms(36660), 1.3, -0.05, 0.07)
+    paw(mut tr, ms(39640), 1.0, -0.05, 0.22)
+    paw(mut tr, ms(40020), 1.25, 0.0, 0.16)
+    paw(mut tr, ms(40280), 1.32, 0.0, 0.18)
+    bell(mut tr, ms(40300), 1.3, 0.0, 0.09)
+    // Three letters in, a scramble of paws and she's gone. Up for a look, down again, and back at a run.
+    for i in 0..24 { tr.key_tick(beat(68) + key_ns(850, i), -0.12 + 0.004 * i.to_f32(), 0.07 + 0.015 * ((i * 7) % 3).to_f64()) }
+    for i in 0..19 { tr.key_tick(beat(68) + key_ns(4000, i), -0.12 + 0.004 * i.to_f32(), 0.07 + 0.015 * ((i * 5) % 3).to_f64()) }
+    for i in 0..8 { paw(mut tr, beat(68) + ms(990 + 30 * i), 1.25 + 0.05 * (i % 2).to_f64(), 0.1, 0.20) }
+    tr.sweep(beat(68) + ms(980), 300.0, 500.0, 2100.0, 1.4, 0.0, 0.15, 0.15)
+    paw(mut tr, beat(68) + ms(1290), 0.8, 0.12, 0.4)
+    bell(mut tr, beat(68) + ms(1310), 1.0, 0.12, 0.10)
+    bell(mut tr, beat(68) + ms(3280), 1.3, 0.12, 0.08)
+    tr.sweep(beat(68) + ms(4010), 160.0, 1500.0, 500.0, 1.3, 0.12, 0.12, 0.11)
+    paw(mut tr, beat(68) + ms(4120), 0.9, 0.12, 0.22)
+    tr.sweep(beat(68) + ms(5900), 240.0, 500.0, 1400.0, 1.4, 0.12, 0.05, 0.08)
+    bell(mut tr, beat(68) + ms(5930), 1.15, 0.12, 0.12)
+    trot(mut tr, 46900, 47320, 70, 1.25, [0.1f32, 0.0], 0.13)
+    // The menu, and a new housemate.
+    tr.mouse_click(beat(88) + ms(600), 0.4, 0.26)
+    for i in 0..3 { tr.key_tick(beat(88) + ms([1050u64, 1420, 1880][i]), 0.35, 0.06) }
+    tr.mouse_click(beat(88) + ms(2400), 0.35, 0.30)
+    tr.chime(beat(88) + ms(2450), 1479.98, 500.0, 0.2, -0.2, 0.13)
+    bell(mut tr, beat(88) + ms(2480), 1.3, -0.2, 0.14)
+    trot(mut tr, 55860, 56800, 235, 1.3, [-0.2f32, 0.0], 0.14)
+    // Everybody home.
+    paw(mut tr, ms(58060), 0.75, -0.35, 0.34)
+    bell(mut tr, ms(58090), 1.0, -0.35, 0.07)
+    for i in 0..6 { tr.strike(ms(57650 + 140 * i), .Wood, 880.0 + 50.0 * i.to_f64(), 40.0, 0.7, 0.45, 0.07) }
+    trot(mut tr, 58960, 59780, 150, 1.15, [0.5f32, 0.3], 0.07)
+    bell(mut tr, ms(60040), 1.3, 0.0, 0.10)
+    bell(mut tr, ms(63680), 1.0, -0.2, 0.05)
+    // The last notes ring down with the picture.
+    let mastered = tr.master_clean(-16.5, -1.8)
+    let out = audio.Buffer.silent(48000u32, mastered.frames())
+    bloodshot.mix_region(mut out, mastered, 0, 0, beat(END), 0.0, 8.0, 900.0)
+    out
+}
+
+// ---------------------------------------------------------------- construction
+
+priv fn track(name: str, wide: u64) -> Vec<f32> needs { std.sys.Fs } fails { bloodshot.Error } {
+    let text = try { std.sys.Fs.read_text("$DIR/$name.trk")? } catch {
+        _ => fail bloodshot.err(bloodshot.ErrorKind.Io, "missing $DIR/$name.trk: run home_bake first")
+    }
+    let rows: Vec<f32> = []
+    for token in text.split_whitespace() {
+        let x = try { std.num.parse_f64(token)? } catch {
+            _ => fail bloodshot.err(bloodshot.ErrorKind.Io, "bad number in $name.trk")
+        }
+        rows.push(x.to_f32())
+    }
+    if rows.len() < 2 * wide || rows.len() % wide != 0 { fail bloodshot.err(bloodshot.ErrorKind.Io, "short track $name.trk") }
+    rows
+}
+
+priv fn clip(source: bloodshot.VideoSource, name: str) -> Clip needs { std.sys.Fs } fails { bloodshot.Error } {
+    Clip { name: name.clone(), plate: source.plate(), half: source.info.width.to_f32() / 6.0, rows: track(name, WIDE)? }
+}
+
+priv fn words() -> Vec<Phrase> needs { std.sys.Fs } fails { bloodshot.Error } {
+    let rows = track("lines", 5)?
+    let out: Vec<Phrase> = []
+    let at: u64 = 0
+    while at < rows.len() {
+        let n = rows[at + 4].to_u64()
+        let cuts: Vec<f32> = []
+        for i in 1..n + 1 { cuts.push(rows[at + 5 * i]); cuts.push(rows[at + 5 * i + 1]) }
+        out.push(Phrase { pt: rows[at], advance: rows[at + 1], w: rows[at + 2], h: rows[at + 3], cuts })
+        at += 5 * (n + 1)
+    }
+    if out.len() != 12 { fail bloodshot.err(bloodshot.ErrorKind.Io, "expected 12 headlines in lines.trk") }
+    out
+}
+
+priv fn draft() -> Vec<Typed> needs { std.sys.Fs } fails { bloodshot.Error } {
+    let rows = track("draft", 5)?
+    let out: Vec<Typed> = []
+    let at: u64 = 0
+    while at < rows.len() {
+        let n = rows[at + 4].to_u64()
+        let edges: Vec<f32> = []
+        for i in 1..n + 2 { edges.push(rows[at + 5 * i]) }
+        out.push(Typed { w: rows[at], edges })
+        at += 5 * (n + 2)
+    }
+    if out.len() != 4 { fail bloodshot.err(bloodshot.ErrorKind.Io, "expected 4 lines in draft.trk") }
+    out
+}
+
+priv fn frame(mut tl: bloodshot.Timeline, cam: bloodshot.CameraRig, at: u64, x: f32, y: f32, z: f32) {
+    let _ = tl.set(cam.x, at, x)
+    let _ = tl.set(cam.y, at, y)
+    let _ = tl.set(cam.zoom, at, z)
+}
+
+priv fn push(mut tl: bloodshot.Timeline, cam: bloodshot.CameraRig, at: u64, dur: u64, x: f32, y: f32, z: f32) {
+    let e = bloodshot.Ease.Bezier { x1: 0.42, y1: 0.0, x2: 0.18, y2: 1.0 }
+    let _ = tl.ease(cam.x, at, dur, x, e)
+    let _ = tl.ease(cam.y, at, dur, y, e)
+    let _ = tl.ease(cam.zoom, at, dur, z, e)
+}
+
+priv fn film(mut tl: bloodshot.Timeline) -> bloodshot.CameraRig {
+    let cam = bloodshot.CameraRig.build(mut tl, 960.0, 540.0)
+    let ms: fn(u64) -> u64 = { n => bloodshot.ms(n) }
+    // Too close to the inbox. Then room for someone, then the two of them.
+    frame(mut tl, cam, 0, 470.0, 340.0, 1.6)
+    push(mut tl, cam, ms(3100), ms(1250), 562.0, 234.0, 1.27)
+    push(mut tl, cam, ms(5700), ms(2100), 424.0, 262.0, 1.55)
+    // Run with the fox.
+    frame(mut tl, cam, beat(16), 400.0, 300.0, 1.2)
+    push(mut tl, cam, ms(10100), ms(1900), 540.0, 280.0, 1.2)
+    push(mut tl, cam, ms(12100), ms(1500), 625.0, 206.0, 1.45)
+    // Jobs, a little closer with each one. Then the long page.
+    frame(mut tl, cam, beat(24), 530.0, 270.0, 1.12)
+    push(mut tl, cam, beat(24) + ms(700), ms(3000), 560.0, 262.0, 1.32)
+    frame(mut tl, cam, beat(32), 530.0, 280.0, 1.12)
+    push(mut tl, cam, beat(32) + ms(500), ms(2600), 632.0, 290.0, 1.5)
+    // The ride.
+    frame(mut tl, cam, beat(40), 400.0, 258.0, 1.3)
+    push(mut tl, cam, ms(24250), ms(1050), 560.0, 232.0, 1.3)
+    push(mut tl, cam, ms(25350), ms(1000), 410.0, 246.0, 1.36)
+    // Close on the button and the fox, then down after it.
+    frame(mut tl, cam, beat(44), 470.0, 190.0, 1.45)
+    push(mut tl, cam, ms(29090), ms(850), 500.0, 352.0, 1.4)
+    // In on the culprit, and what it did.
+    frame(mut tl, cam, beat(52), 480.0, 290.0, 1.15)
+    push(mut tl, cam, beat(52) + ms(1900), ms(1100), 500.0, 352.0, 1.48)
+    // Lean in on whoever that is.
+    frame(mut tl, cam, beat(60), 480.0, 270.0, 1.0)
+    push(mut tl, cam, ms(37000), ms(2400), 490.0, 268.0, 1.6)
+    // Where did she go? In on the peek, then out again to see her run back.
+    frame(mut tl, cam, beat(68), 480.0, 312.0, 1.12)
+    push(mut tl, cam, beat(68) + ms(1500), ms(1500), 530.0, 256.0, 1.42)
+    push(mut tl, cam, beat(68) + ms(5650), ms(900), 480.0, 318.0, 1.2)
+    // Late: past the finished sentence, to who it is about.
+    frame(mut tl, cam, beat(80), 488.0, 290.0, 1.22)
+    push(mut tl, cam, beat(80) + ms(500), ms(2700), 530.0, 246.0, 1.6)
+    frame(mut tl, cam, beat(88), 480.0, 270.0, 1.0)
+    push(mut tl, cam, beat(88) + ms(2450), ms(1300), 420.0, 285.0, 1.3)
+    frame(mut tl, cam, beat(96), 480.0, 270.0, 1.0)
+    cam
+}
+
+priv fn image(slot: u32, name: str) -> bloodshot.ImageSpec { bloodshot.ImageSpec { slot, path: "$DIR/$name.png" } }
+
+priv fn pictures() -> Vec<bloodshot.ImageSpec> {
+    let skies: [str; 12] = ["night", "morning", "mint", "blue", "noon", "gold", "rain", "dusk", "evening", "night", "dawn", "morning"]
+    let counts: [u64; 12] = [3, 3, 1, 1, 3, 2, 1, 2, 1, 3, 1, 1]
+    let out: Vec<bloodshot.ImageSpec> = [image(POINTER, "pointer"), image(SHADE, "shade"), image(CARET, "caret"), image(DRAFT, "draft_0"), image(DRAFT + 1u32, "draft_1"), image(DRAFT + 2u32, "draft_2"), image(DRAFT + 3u32, "draft_3"),
+        image(TICK, "tick"), image(FEED, "feed"), image(MENU, "menu"), image(MENU + 1u32, "menu_0"), image(MENU + 2u32, "menu_1"), image(MENU + 3u32, "menu_2")]
+    for i in 0..SCENES {
+        out.push(image(SKY + i.to_u32(), skies[i]))
+        out.push(image(BARS + i.to_u32(), "bar_$i"))
+        for j in 0..counts[i] { out.push(image(WINDOWS + (i * 4 + j).to_u32(), "win_${i}_$j")) }
+    }
+    for i in 0u32..12u32 { out.push(image(LINES + i, "line_$i")) }
+    out
+}
+
+priv fn run() -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} fails { bloodshot.Error } {
+    let open: fn(str) -> str = { name => "$DIR/$name.mov" }
+    let arrive = bloodshot.VideoSource.open(open("arrive"))?
+    defer arrive.close()
+    let dash = bloodshot.VideoSource.open(open("run"))?
+    defer dash.close()
+    let tap = bloodshot.VideoSource.open(open("tap"))?
+    defer tap.close()
+    let roll = bloodshot.VideoSource.open(open("roll"))?
+    defer roll.close()
+    let shake = bloodshot.VideoSource.open(open("shake"))?
+    defer shake.close()
+    let hush = bloodshot.VideoSource.open(open("type"))?
+    defer hush.close()
+    let choose = bloodshot.VideoSource.open(open("menu"))?
+    defer choose.close()
+    let ride = bloodshot.VideoSource.open(open("ride"))?
+    defer ride.close()
+    let oops = bloodshot.VideoSource.open(open("oops"))?
+    defer oops.close()
+    let peek = bloodshot.VideoSource.open(open("peek"))?
+    defer peek.close()
+    let nap = bloodshot.VideoSource.open(open("nap"))?
+    defer nap.close()
+    let pip = bloodshot.VideoSource.open(open("home_0"))?
+    defer pip.close()
+    let maple = bloodshot.VideoSource.open(open("home_1"))?
+    defer maple.close()
+    let mochi = bloodshot.VideoSource.open(open("home_2"))?
+    defer mochi.close()
+
+    let seq = bloodshot.Seq.new()
+    let names: [str; 12] = ["Arrive", "Run", "Tap", "Roll", "Ride", "Oops", "Shake", "Peek", "Type", "Nap", "Choose", "Home"]
+    let cuts: Vec<u64> = []
+    for i in 0..SCENES {
+        seq.seek(beat(CUTS[i]))
+        let _ = seq.beat(names[i])
+        if i > 0 { cuts.push(beat(CUTS[i])) }
+    }
+    seq.seek(beat(END))
+    let cam = film(mut seq.tl)
+    let lines = draft()?
+    let wav = "target/desktopdudes_home.wav"
+    bloodshot.write_wav_i16(wav, soundtrack())?
+
+    let scene = bloodshot.Scene<Trailer> {
+        title: "Somebody Lives Here", duration_ns: beat(END), tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec { shutter_samples: bloodshot.SubSamples(8u8), ..bloodshot.CanvasSpec.hd1080p60() }
+        rig: Trailer {
+            arrive: clip(arrive, "arrive")?, dash: clip(dash, "run")?, ride: clip(ride, "ride")?, oops: clip(oops, "oops")?
+            tap: clip(tap, "tap")?, roll: clip(roll, "roll")?, shake: clip(shake, "shake")?
+            hush: clip(hush, "type")?, choose: clip(choose, "menu")?
+            peek: clip(peek, "peek")?, nap: clip(nap, "nap")?
+            pip: clip(pip, "home_0")?, maple: clip(maple, "home_1")?, mochi: clip(mochi, "home_2")?
+            words: words()?, draft: move lines
+        }
+        camera: .Some(cam), auto_glide: true, audio: [bloodshot.AudioClip.single(wav)], cuts
+        images: pictures()
+    }
+    bloodshot.run_cli(scene)
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try { run()? } catch {
+            e => { std.sys.Stdio.eprintln("Somebody Lives Here: ${e.detail}"); 1u8 }
+        }
+    }
+}

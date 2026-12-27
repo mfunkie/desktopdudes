@@ -1,0 +1,788 @@
+namespace dudes
+
+// Life on top of the windows. Ledges arrive front to back, in screen points with
+// +Y up. A ledge is the top edge of a window, wherever no window in front covers it.
+@repr(C)
+@derive(Copy)
+pub struct Ledge {
+    id: u32
+    left: f64 = 0.0
+    bottom: f64 = 0.0
+    right: f64 = 0.0
+    top: f64 = 0.0
+}
+
+// Zero is a valid initial state. The pet then drops in from the top of the screen.
+@repr(C)
+pub struct Life {
+    ready: bool = false
+    time: f64 = 0.0
+    seed: u64 = 0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    vx: f64 = 0.0
+    vy: f64 = 0.0
+    mode: u32 = 0
+    since: f64 = 0.0
+    until: f64 = 0.0
+    // What it stands on, and how far along. Both survive the window moving.
+    on: u32 = 0
+    along: f64 = 0.0
+    // Where it's going, and what it does on arrival.
+    goal: f64 = 0.0
+    plan: u32 = 0
+    target: u32 = 0
+    aim: f64 = 0.0
+    edge: f64 = 0.0
+    speed: f64 = 0.0
+    from_x: f64 = 0.0
+    from_y: f64 = 0.0
+    length: f64 = 0.0
+    fell_from: f64 = 0.0
+    tumbling: bool = false
+    flip: bool = false
+    grabbed: bool = false
+    comfort: u32 = 0
+    chores: f64 = 0.0
+    face: f64 = 0.0
+    facing: f64 = 0.0
+    stride: f64 = 0.0
+    gait: f64 = 0.0
+    sit: f64 = 0.0
+    nap: f64 = 0.0
+    sunk: f64 = 0.0
+    tilt: f64 = 0.0
+    gaze: f64 = 0.0
+    nod: f64 = 0.0
+    landed: f64 = 0.0
+    dizzy_end: f64 = 0.0
+    pointer_x: f64 = 0.0
+    pointer_y: f64 = 0.0
+    last_active: f64 = 0.0
+    ride_x: f64 = 0.0
+    ride_y: f64 = 0.0
+    ride_until: f64 = 0.0
+    ride: State = State {}
+    // Hiding while you type, it borrows the manners of a pet that follows the pointer.
+    shy: State = State {}
+}
+
+pub const floor_id: u32 = 0
+pub const dock_id: u32 = 0xFFFFFFFF
+
+priv const resting: u32 = 0
+priv const walking: u32 = 1
+priv const startled: u32 = 2
+priv const falling: u32 = 3
+priv const crouching: u32 = 4
+priv const leaping: u32 = 5
+priv const climbing: u32 = 6
+priv const mantling: u32 = 7
+priv const peeking: u32 = 8
+
+priv const to_rest: u32 = 0
+priv const to_leap: u32 = 1
+priv const to_climb: u32 = 2
+priv const to_drop: u32 = 3
+
+priv const standing: u32 = 0
+priv const sitting: u32 = 1
+priv const napping: u32 = 2
+
+// Paws rest this far below the centre, in pet sizes. Render.h has the same number.
+priv const foot: f64 = 0.36
+// Climbing, the body presses closer to the wall.
+priv const hug: f64 = 0.32
+priv const gravity: f64 = 26.0
+priv const quarter: f64 = 1.5707963268
+
+@derive(Copy)
+priv struct Span { left: f64, right: f64, top: f64 }
+
+priv fn chance(mut s: Life) -> f64 {
+    s.seed = s.seed * 48271 % 2147483647
+    s.seed.to_f64() / 2147483647.0
+}
+priv fn between(mut s: Life, a: f64, b: f64) -> f64 { a + (b - a) * chance(mut s) }
+priv fn sign_of(n: f64) -> f64 { if n < 0.0 { -1.0 } else { 1.0 } }
+// Unlike clamp, a range narrower than the pet collapses to its middle.
+priv fn within(n: f64, a: f64, b: f64) -> f64 {
+    if a > b { (a + b) * 0.5 } else { std.num.clamp(n, a, b) }
+}
+
+priv fn find(w: [Ledge], id: u32) -> Option<u64> {
+    for i in 0..w.len() { if w[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn origin(m: Sample, w: [Ledge], id: u32) -> f64 {
+    if find(w, id) is .Some(i) { w[i].left } else { m.left }
+}
+
+// The uncovered stretch of a ledge around x, if the pet could stand there.
+priv fn span(m: Sample, w: [Ledge], id: u32, x: f64) -> Option<Span> {
+    let a = m.left
+    let b = m.right
+    let top = m.bottom
+    let front = w.len()
+    if id != floor_id {
+        let .Some(i) = find(w, id) else { return .None }
+        a = std.num.max(a, w[i].left)
+        b = std.num.min(b, w[i].right)
+        top = w[i].top
+        front = i
+        if top > m.top - m.size * 0.95 || top < m.bottom + 4.0 { return .None }
+    }
+    if x < a || x > b { return .None }
+    for k in 0..front {
+        let f = w[k]
+        // Windows pass in front of the floor. Only the Dock stands on it.
+        let solid = id != floor_id || f.id == dock_id
+        if solid && f.bottom <= top && f.top > top - 1.0 {
+            if f.right < x { a = std.num.max(a, f.right) }
+            else if f.left > x { b = std.num.min(b, f.left) }
+            else { return .None }
+        }
+    }
+    .Some(Span { left: a, right: b, top })
+}
+
+// Standing with a paw over the edge still counts.
+priv fn footing(m: Sample, w: [Ledge], id: u32, x: f64) -> Option<Span> {
+    let slack = m.size * 0.3
+    if span(m, w, id, x) is .Some(p) { return .Some(p) }
+    if span(m, w, id, x - slack) is .Some(p) { return .Some(p) }
+    span(m, w, id, x + slack)
+}
+
+// Is the side of window i in view between two heights?
+priv fn side_clear(w: [Ledge], i: u64, x: f64, low: f64, high: f64) -> bool {
+    for k in 0..i {
+        let f = w[k]
+        if f.left < x && f.right > x && f.bottom < high && f.top > low { return false }
+    }
+    true
+}
+
+priv fn enter(mut s: Life, mode: u32, time: f64) {
+    s.mode = mode
+    s.since = time
+}
+
+priv fn rest(mut s: Life, m: Sample, comfort: u32, seconds: f64) {
+    enter(mut s, resting, m.time)
+    s.comfort = comfort
+    s.until = m.time + seconds
+    s.plan = to_rest
+}
+
+priv fn walk(mut s: Life, m: Sample, w: [Ledge], x: f64, plan: u32) {
+    enter(mut s, walking, m.time)
+    s.goal = x - origin(m, w, s.on)
+    s.plan = plan
+    let distance = (x - s.x).abs() / m.size
+    s.speed = if distance > 7.0 { 2.5 } else { 1.35 }
+}
+
+priv fn drop(mut s: Life, m: Sample, vx: f64, vy: f64, tumbling: bool) {
+    enter(mut s, falling, m.time)
+    s.vx = vx
+    s.vy = vy
+    s.fell_from = s.y
+    s.tumbling = tumbling
+    s.flip = false
+}
+
+priv fn land(mut s: Life, m: Sample, w: [Ledge], id: u32, top: f64) {
+    s.on = id
+    s.y = top + foot * m.size
+    s.along = s.x - origin(m, w, id)
+    s.landed = m.time
+    s.ride = State {}
+    s.ride_x = origin(m, w, id)
+    s.ride_y = top
+    let hard = s.tumbling && s.fell_from - s.y > m.size * 4.0
+    s.tumbling = false
+    if hard { s.dizzy_end = m.time + 1.6 }
+    rest(mut s, m, standing, if hard { 2.0 } else { 0.7 })
+}
+
+@derive(Copy)
+priv struct Route { goal: f64 = 0.0, plan: u32 = 0, target: u32 = 0, aim: f64 = 0.0, edge: f64 = 0.0 }
+
+// Weigh every way off this ledge, then pick one. Reservoir sampling keeps it to one pass.
+priv fn choose_route(mut s: Life, m: Sample, w: [Ledge], here: Span, on_wall: bool) -> Option<Route> {
+    let z = m.size
+    let best = Route {}
+    let total: f64 = 0.0
+    let from_a = if on_wall { s.x } else { here.left + z * 0.40 }
+    let from_b = if on_wall { s.x } else { here.right - z * 0.40 }
+    for i in 0..w.len() {
+        let l = w[i]
+        if on_wall || l.id != s.on {
+            let fresh = if i < 2 { 1.6 } else { 1.0 }
+            // Leap to it, from the nearest place that has a clear landing.
+            for probe in [within(s.x, l.left + z * 0.6, l.right - z * 0.6), l.left + z * 0.6, l.right - z * 0.6] {
+                if span(m, w, l.id, probe) is .Some(p) {
+                    let a = p.left + z * 0.55
+                    let b = p.right - z * 0.55
+                    if a <= b {
+                        let to = if a > from_b { a } else if b < from_a { b } else {
+                            within(s.x + between(mut s, -2.0, 2.0) * z, std.num.max(a, from_a), std.num.min(b, from_b))
+                        }
+                        let start = within(to + sign_of(s.x - to) * z * 1.2, from_a, from_b)
+                        let up = (p.top - here.top) / z
+                        let gap = (to - start).abs() / z
+                        let reachable = if on_wall { up < 1.0 && up > -9.0 && gap < 11.0 } else {
+                            up < 3.0 && up > -6.0 && gap < 5.0
+                        }
+                        if reachable {
+                            let weight = fresh * (if up > 0.5 { 2.5 } else { 1.0 }) / 3.0
+                            total = total + weight
+                            if chance(mut s) * total < weight {
+                                best = Route { goal: start, plan: to_leap, target: l.id, aim: to - l.left }
+                            }
+                        }
+                    }
+                }
+            }
+            // Or scale one of its sides.
+            for edge in [-1.0f64, 1.0] {
+                let corner = if edge < 0.0 { l.left } else { l.right }
+                let stand = corner + edge * hug * z
+                let climbable = !on_wall && l.top - here.top > z * 0.8 && l.bottom - here.top < z * 2.6 &&
+                    stand > std.num.max(m.left + z * 0.4, here.left) &&
+                    stand < std.num.min(m.right - z * 0.4, here.right) &&
+                    side_clear(w, i, corner - edge * 3.0, std.num.max(l.bottom, here.top), l.top)
+                if climbable {
+                    if span(m, w, l.id, corner - edge * z * 0.5) is .Some(p) {
+                        let whole = if edge < 0.0 { p.left <= l.left } else { p.right >= l.right }
+                        if whole && p.right - p.left > z * 1.4 {
+                            let weight = fresh * 2.2
+                            total = total + weight
+                            if chance(mut s) * total < weight {
+                                best = Route { goal: stand, plan: to_climb, target: l.id, edge }
+                            }
+                        }
+                    }
+                }
+            }
+            // The edge of the screen leads to windows that are out of reach.
+            if !on_wall && l.top - here.top > z * 3.0 && l.top < m.top - z * 1.8 {
+                for edge in [-1.0f64, 1.0] {
+                    let touches = if edge < 0.0 { here.right >= m.right } else { here.left <= m.left }
+                    if touches && span(m, w, l.id, within(s.x, l.left + z * 0.6, l.right - z * 0.6)) is .Some(_) {
+                        let wall = if edge < 0.0 { m.right } else { m.left }
+                        let weight = 0.45
+                        total = total + weight
+                        if chance(mut s) * total < weight {
+                            best = Route { goal: wall + edge * hug * z, plan: to_climb, target: floor_id, edge,
+                                           aim: l.top - m.bottom + z * between(mut s, 0.5, 1.4) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !on_wall && s.on != floor_id {
+        for edge in [-1.0f64, 1.0] {
+            let end = if edge < 0.0 { here.left } else { here.right }
+            let past = end + edge * z * 0.7
+            if past > m.left + z * 0.4 && past < m.right - z * 0.4 {
+                let weight = 0.7
+                total = total + weight
+                if chance(mut s) * total < weight { best = Route { goal: past, plan: to_drop } }
+            }
+        }
+    }
+    if total > 0.0 { .Some(best) } else { .None }
+}
+
+priv fn decide(mut s: Life, m: Sample, w: [Ledge], here: Span) {
+    // Nobody's at the pointer, so nobody's watching. Sleep until they're back.
+    if m.time - s.last_active > 120.0 {
+        rest(mut s, m, napping, 20.0)
+        return
+    }
+    let tired = 0.10 + 0.22 * s.chores
+    if chance(mut s) < tired {
+        s.chores = 0.0
+        if chance(mut s) < 0.28 { rest(mut s, m, napping, between(mut s, 18.0, 45.0)) }
+        else { rest(mut s, m, sitting, between(mut s, 4.0, 11.0)) }
+        return
+    }
+    s.chores = s.chores + 1.0
+    let whim = chance(mut s)
+    let a = here.left + m.size * 0.5
+    let b = here.right - m.size * 0.5
+    if whim < 0.62 {
+        if choose_route(mut s, m, w, here, false) is .Some(r) {
+            s.target = r.target
+            s.aim = r.aim
+            s.edge = r.edge
+            walk(mut s, m, w, r.goal, r.plan)
+            return
+        }
+    } else if whim < 0.78 && s.on != floor_id && s.on != dock_id && b - a > m.size {
+        if find(w, s.on) is .Some(i) {
+            if w[i].top - w[i].bottom > m.size * 1.5 {
+                enter(mut s, peeking, m.time)
+                s.from_x = s.along
+                let away = if s.x - a > b - s.x { -1.0 } else { 1.0 }
+                let to = within(s.x + away * m.size * between(mut s, 1.0, 4.0), a, b)
+                s.goal = to - origin(m, w, s.on)
+                return
+            }
+        }
+    }
+    let x = within(s.x + m.size * between(mut s, 2.0, 9.0) * sign_of(chance(mut s) - 0.5), a, b)
+    if (x - s.x).abs() < m.size * 0.5 { rest(mut s, m, sitting, between(mut s, 2.0, 6.0)) }
+    else { walk(mut s, m, w, x, to_rest) }
+}
+
+priv fn launch(mut s: Life, m: Sample, w: [Ledge], to_x: f64, to_y: f64) {
+    let z = m.size
+    enter(mut s, leaping, m.time)
+    s.from_x = s.x
+    s.from_y = s.y
+    // Clear the higher end by most of a pet, then fall the rest of the way.
+    let rise = to_y - s.y
+    let peak = std.num.max(rise, 0.0) + z * 0.75
+    s.length = (2.0 * peak / (gravity * z)).sqrt() + (2.0 * (peak - rise) / (gravity * z)).sqrt()
+    s.flip = s.plan == to_leap && rise < z && chance(mut s) < 0.35
+}
+
+priv fn arrive(mut s: Life, m: Sample, w: [Ledge], here: Span) {
+    if s.plan == to_leap { enter(mut s, crouching, m.time) }
+    else if s.plan == to_climb {
+        // The window may have moved on the way over.
+        let stand = climb_corner(m, w, s.target, s.edge) + s.edge * hug * m.size
+        if gone(w, s.target) || span(m, w, s.on, stand) is .None {
+            rest(mut s, m, standing, 0.6)
+            return
+        }
+        let gap = if find(w, s.target) is .Some(i) { w[i].bottom - here.top } else { 0.0 }
+        // Out of reach: stand back, to have room for a proper leap at the wall.
+        let high = gap > m.size * 0.3
+        let mark = if high { within(stand + s.edge * m.size * 1.1, here.left + m.size * 0.4, here.right - m.size * 0.4) } else { stand }
+        if (mark - s.x).abs() > m.size * 0.2 {
+            walk(mut s, m, w, mark, to_climb)
+            return
+        }
+        s.from_x = s.x - stand
+        s.grabbed = false
+        s.face = -s.edge
+        if high { enter(mut s, crouching, m.time) }
+        else {
+            s.along = s.y - climb_base(m, w, s.target)
+            enter(mut s, climbing, m.time)
+        }
+    } else { rest(mut s, m, standing, between(mut s, 0.4, 1.6)) }
+}
+
+// Climbs are measured from the top of a window, or from the floor for a screen edge.
+priv fn climb_base(m: Sample, w: [Ledge], id: u32) -> f64 {
+    if find(w, id) is .Some(i) { w[i].top } else { m.bottom }
+}
+priv fn climb_corner(m: Sample, w: [Ledge], id: u32, edge: f64) -> f64 {
+    if find(w, id) is .Some(i) { if edge < 0.0 { w[i].left } else { w[i].right } }
+    else if edge < 0.0 { m.right } else { m.left }
+}
+priv fn gone(w: [Ledge], id: u32) -> bool { id != floor_id && find(w, id) is .None }
+
+priv fn on_ledge(mut s: Life, m: Sample, w: [Ledge], dt: f64) {
+    let z = m.size
+    // Once a window has closed there's nothing to measure from. Hang where it was.
+    let closed = gone(w, s.on)
+    let base = if closed { s.x - s.along } else { origin(m, w, s.on) }
+    s.x = std.num.clamp(base + s.along, m.left + z * 0.3, m.right - z * 0.3)
+    s.along = s.x - base
+    let stand = if closed { Option<Span>.None } else { footing(m, w, s.on, s.x) }
+    let .Some(here) = stand else {
+        if s.mode == walking && s.plan == to_drop {
+            let pace = s.speed * z * sign_of(s.goal - s.along)
+            drop(mut s, m, pace, z * 3.0, false)
+            s.flip = chance(mut s) < 0.5
+        } else {
+            enter(mut s, startled, m.time)
+        }
+        return
+    }
+    s.y = here.top + foot * z
+
+    // Hold on while the window is dragged. A good shake throws the pet off.
+    if dt > 0.0 {
+        let vx = (base - s.ride_x) / dt
+        let vy = (here.top - s.ride_y) / dt
+        s.ride_x = base
+        s.ride_y = here.top
+        if vx.abs() + vy.abs() > z * 0.6 { s.ride_until = m.time + 0.35 }
+        s.vx = s.vx + (std.num.clamp(vx, -z * 30.0, z * 30.0) - s.vx) * unit(dt * 12.0)
+        shake(mut s.ride, Sample { time: m.time, x: base, y: 0.0 })
+        s.ride.mouse_x = base
+        if s.ride.dizzy_end > m.time {
+            s.ride = State {}
+            let away = sign_of(s.vx) * z * 5.0
+            // As high as it can go without leaving the screen.
+            let room = std.num.max(m.top - z * 0.7 - s.y, 0.0)
+            drop(mut s, m, away, std.num.min(z * 11.0, (2.0 * gravity * z * room).sqrt()), true)
+            return
+        }
+    }
+    let riding = m.time < s.ride_until
+    if riding && s.mode == resting && s.comfort != standing { rest(mut s, m, standing, 1.2) }
+
+    if s.mode == resting {
+        if !riding && m.time >= s.until && m.time >= s.dizzy_end { decide(mut s, m, w, here) }
+    } else if s.mode == walking {
+        let left = s.goal - s.along
+        s.face = sign_of(left)
+        if !riding && s.sit < 0.25 && s.nap < 0.25 {
+            let step = s.speed * z * dt
+            if left.abs() <= step {
+                s.along = s.goal
+                s.x = base + s.along
+                arrive(mut s, m, w, here)
+            } else {
+                let next = s.along + s.face * step
+                // Something slid in front since it set off.
+                if s.plan != to_drop && span(m, w, s.on, base + next) is .None { rest(mut s, m, standing, 0.8) }
+                else {
+                    s.along = next
+                    s.x = base + next
+                }
+            }
+        }
+    } else if s.mode == crouching {
+        if m.time - s.since > 0.24 {
+            if gone(w, s.target) { rest(mut s, m, standing, 0.6) }
+            else if s.plan == to_climb {
+                let top = climb_base(m, w, s.target)
+                let low = if find(w, s.target) is .Some(i) { w[i].bottom } else { m.bottom }
+                s.along = std.num.min(low + z * 0.5, top - z * 0.1) - top
+                launch(mut s, m, w, climb_corner(m, w, s.target, s.edge) + s.edge * hug * z, top + s.along)
+            } else {
+                let top = climb_base(m, w, s.target)
+                launch(mut s, m, w, origin(m, w, s.target) + s.aim, top + foot * z)
+            }
+        }
+    } else if s.mode == peeking {
+        let t = m.time - s.since
+        // Duck behind the window, sneak along it, watch from there, then hop back out.
+        s.sunk = 90.0 * ease(t / 0.45) - 62.0 * ease((t - 1.3) / 0.35) - 28.0 * ease((t - 4.0) / 0.3)
+        s.y = here.top + (foot - s.sunk * 0.01) * z
+        s.along = s.from_x + (s.goal - s.from_x) * ease((t - 0.5) / 0.75)
+        s.x = base + s.along
+        if t > 4.35 {
+            s.sunk = 0.0
+            s.y = here.top + foot * z
+            s.landed = m.time
+            rest(mut s, m, standing, 0.8)
+        }
+    }
+}
+
+priv fn fall(mut s: Life, m: Sample, w: [Ledge], dt: f64) {
+    let z = m.size
+    let before = s.y - foot * z
+    s.vy = std.num.max(s.vy - gravity * z * dt, -22.0 * z)
+    s.x = s.x + s.vx * dt
+    s.y = s.y + s.vy * dt
+    if s.x < m.left + z * 0.4 || s.x > m.right - z * 0.4 {
+        s.x = std.num.clamp(s.x, m.left + z * 0.4, m.right - z * 0.4)
+        s.vx = -s.vx * 0.4
+    }
+    if s.vx.abs() > z * 0.5 { s.face = sign_of(s.vx) }
+    if s.vy > 0.0 { return }
+    let after = s.y - foot * z
+    let id = floor_id
+    let top = m.bottom
+    let hit = after <= m.bottom
+    for i in 0..w.len() {
+        if span(m, w, w[i].id, s.x) is .Some(p) {
+            if p.top <= before + 1.0 && p.top >= after && (!hit || p.top > top) {
+                hit = true
+                id = w[i].id
+                top = p.top
+            }
+        }
+    }
+    if hit { land(mut s, m, w, id, top) }
+}
+
+priv fn leap(mut s: Life, m: Sample, w: [Ledge], dt: f64) {
+    let z = m.size
+    let grabbing = s.plan == to_climb
+    let to_x = if grabbing { climb_corner(m, w, s.target, s.edge) + s.edge * hug * z }
+               else { origin(m, w, s.target) + s.aim }
+    let to_y = climb_base(m, w, s.target) + (if grabbing { s.along } else { foot * z })
+    let lost = gone(w, s.target) || (!grabbing && span(m, w, s.target, to_x) is .None)
+    if lost {
+        let vx = s.vx
+        let vy = s.vy
+        drop(mut s, m, vx, vy, true)
+        return
+    }
+    let u = unit((m.time - s.since) / s.length)
+    let x = s.from_x + (to_x - s.from_x) * u
+    let y = s.from_y + (to_y - s.from_y) * u + gravity * z * s.length * s.length * 0.5 * u * (1.0 - u)
+    if dt > 0.0 {
+        s.vx = std.num.clamp((x - s.x) / dt, -z * 12.0, z * 12.0)
+        s.vy = std.num.clamp((y - s.y) / dt, -z * 20.0, z * 14.0)
+    }
+    s.x = x
+    s.y = y
+    if grabbing { s.face = -s.edge }
+    else if (to_x - s.from_x).abs() > z * 0.2 { s.face = sign_of(to_x - s.from_x) }
+    if u >= 1.0 {
+        if grabbing {
+            s.from_x = 0.0
+            s.grabbed = true
+            enter(mut s, climbing, m.time)
+        }
+        else { land(mut s, m, w, s.target, to_y - foot * z) }
+    }
+}
+
+priv fn climb(mut s: Life, m: Sample, w: [Ledge], dt: f64) {
+    let z = m.size
+    if gone(w, s.target) {
+        enter(mut s, startled, m.time)
+        return
+    }
+    let wall = s.target == floor_id
+    let corner = climb_corner(m, w, s.target, s.edge)
+    let base = climb_base(m, w, s.target)
+    // After a leap the claws slip a little before they hold.
+    let held = m.time - s.since
+    let pace = if s.grabbed { unit((held - 0.38) / 0.25) - 0.75 * ease(held / 0.05) * (1.0 - ease(held / 0.24)) } else { unit(held / 0.25) }
+    s.along = s.along + z * 1.5 * dt * pace
+    s.face = -s.edge
+    s.x = corner + s.edge * hug * z + s.from_x * (1.0 - ease((m.time - s.since) / 0.25))
+    s.y = base + s.along
+    let blocked = if find(w, s.target) is .Some(i) {
+        !side_clear(w, i, corner - s.edge * 3.0, s.y - 1.0, s.y + 1.0) || s.x < m.left || s.x > m.right ||
+            footing(m, w, s.target, corner - s.edge * z * 0.5) is .None
+    } else { !wall }
+    if blocked {
+        enter(mut s, startled, m.time)
+        return
+    }
+    if wall && s.along >= std.num.min(s.aim, m.top - m.bottom - z) {
+        // Spring off towards a window, or just enjoy the drop.
+        let here = Span { left: s.x, right: s.x, top: s.y }
+        if choose_route(mut s, m, w, here, true) is .Some(r) {
+            s.target = r.target
+            s.aim = r.aim
+            s.plan = to_leap
+            launch(mut s, m, w, origin(m, w, r.target) + r.aim, climb_base(m, w, r.target) + foot * z)
+        } else {
+            let away = s.edge * z * 5.0
+            drop(mut s, m, away, z * 4.0, false)
+            s.flip = true
+        }
+    } else if !wall && s.along >= 0.0 {
+        enter(mut s, mantling, m.time)
+    }
+}
+
+// Roll around the corner so the paws never leave the window.
+priv fn mantle(mut s: Life, m: Sample, w: [Ledge]) {
+    let z = m.size
+    let corner = climb_corner(m, w, s.target, s.edge)
+    let top = climb_base(m, w, s.target)
+    if gone(w, s.target) || footing(m, w, s.target, corner - s.edge * z * 0.5) is .None {
+        enter(mut s, startled, m.time)
+        return
+    }
+    let u = unit((m.time - s.since) / 0.42)
+    let a = ease(u) * quarter
+    // Tuck in halfway round: the corner passes between the front and back paws.
+    let snug = 1.0 - 0.32 * (2.0 * a).sin()
+    s.x = corner + s.edge * hug * z * a.cos() * snug
+    s.y = top + foot * z * a.sin() * snug
+    if u >= 1.0 {
+        s.x = corner
+        s.tumbling = false
+        land(mut s, m, w, s.target, top)
+        s.landed = 0.0
+        let inside = corner - s.edge * z * between(mut s, 0.8, 1.8)
+        walk(mut s, m, w, inside, to_rest)
+    }
+}
+
+// Follow the pointer with its eyes, when it's close enough to be interesting.
+priv fn watch(mut s: Life, m: Sample, dt: f64) {
+    let dx = (m.x - s.x) / m.size
+    let dy = (m.y - s.y) / m.size
+    let near = dx.abs() < 9.0 && dy.abs() < 9.0 && s.nap < 0.1 && m.time > s.dizzy_end
+    let calm = s.mode == resting || (s.mode == peeking && s.sunk < 60.0)
+    let turn = 0.0
+    let nod = 0.0
+    if calm && near {
+        if dx.abs() > 1.2 && s.mode == resting { s.face = sign_of(dx) }
+        turn = std.num.clamp(std.f64.atan2(dx, 3.0) - s.facing * 0.57, -0.75, 0.75)
+        nod = std.num.clamp(-dy * 0.07, -0.34, 0.26)
+    } else if s.mode == peeking {
+        turn = (m.time * 2.6).sin() * 0.6
+    } else if s.mode == climbing {
+        // Chin in and face to the viewer, instead of staring at the sky behind it.
+        nod = 0.45
+        turn = -s.facing * 0.45
+    }
+    s.gaze = s.gaze + (turn - s.gaze) * unit(dt * 7.0)
+    s.nod = s.nod + (nod - s.nod) * unit(dt * 7.0)
+}
+
+// With Reduce Motion, sit still and move only when the window underneath does.
+priv fn settle(mut s: Life, m: Sample, w: [Ledge]) {
+    s.x = std.num.clamp(s.x, m.left + m.size * 0.5, m.right - m.size * 0.5)
+    let id = floor_id
+    let top = m.bottom
+    for i in 0..w.len() {
+        if span(m, w, w[i].id, s.x) is .Some(p) {
+            if p.top > top && p.top <= s.y { id = w[i].id; top = p.top }
+        }
+    }
+    s.tumbling = false
+    land(mut s, m, w, id, top)
+    s.sit = 1.0
+}
+
+// You're typing: whatever it was up to can wait. Afterwards it hops out onto the window it hid behind.
+priv fn take_cover(mut s: Life, m: Sample, dt: f64, moved: bool) -> Option<Pose> {
+    if s.shy.hiding == out_and_about {
+        s.shy.x = s.x
+        s.shy.y = s.y
+        s.shy.side = -sign_of(s.facing)
+        s.shy.turned = -s.facing
+        s.shy.heading = s.facing * bend
+        s.shy.gaze = s.gaze
+        s.shy.nod = s.nod
+        s.shy.dizzy_end = s.dizzy_end
+    }
+    let .Some(pose) = hide(mut s.shy, m, dt, moved) else { return .None }
+    s.x = s.shy.x
+    s.y = s.shy.y
+    s.sit = 0.0
+    s.nap = 0.0
+    s.sunk = 0.0
+    s.tilt = 0.0
+    s.stride = s.shy.stride
+    s.gait = s.shy.gait
+    s.gaze = s.shy.gaze
+    s.nod = s.shy.nod
+    s.face = -s.shy.side
+    s.facing = -s.shy.turned
+    if s.shy.hiding == out_and_about {
+        let over = s.shy.out == 0.0
+        let away = s.shy.out * m.size * 2.5
+        drop(mut s, m, away, m.size * (if over { 3.5 } else { 2.0 }), false)
+    }
+    .Some(pose)
+}
+
+priv fn wander(mut s: Life, m: Sample, w: [Ledge]) -> Pose {
+    let z = m.size
+    let far = z * 3.0
+    if !s.ready || m.time < s.time || s.x < m.left - far || s.x > m.right + far ||
+        s.y < m.bottom - far || s.y > m.top + far {
+        let seed = s.seed % 2147483647
+        s = Life {
+            ready: true, time: m.time, seed: if seed == 0 { 20261226 } else { seed },
+            y: m.top + z, face: 1.0, facing: 1.0, last_active: m.time,
+            pointer_x: m.x, pointer_y: m.y
+        }
+        s.x = m.left + (m.right - m.left) * between(mut s, 0.2, 0.8)
+        drop(mut s, m, 0.0, 0.0, false)
+    }
+    let dt = std.num.clamp(m.time - s.time, 0.0, 0.1)
+    s.time = m.time
+    let moved = m.x != s.pointer_x || m.y != s.pointer_y
+    if moved || m.typed { s.last_active = m.time }
+    s.pointer_x = m.x
+    s.pointer_y = m.y
+
+    let mode = s.mode
+    if m.reduced {
+        let grounded = mode == resting && !gone(w, s.on)
+        if grounded {
+            s.x = origin(m, w, s.on) + s.along
+            if footing(m, w, s.on, s.x) is .Some(p) { s.y = p.top + foot * z } else { grounded = false }
+        }
+        if !grounded { settle(mut s, m, w) }
+        s.comfort = sitting
+        s.sunk = 0.0
+        s.facing = sign_of(s.face)
+        return Pose {
+            x: s.x, y: s.y, side: -s.facing, time: m.time, sit: 1.0, reduced: true, perched: true
+        }
+    }
+    if take_cover(mut s, m, dt, moved) is .Some(pose) { return pose }
+    if mode == startled {
+        if m.time - s.since > 0.26 { drop(mut s, m, 0.0, 0.0, true) }
+    } else if mode == falling { fall(mut s, m, w, dt) }
+    else if mode == leaping { leap(mut s, m, w, dt) }
+    else if mode == climbing { climb(mut s, m, w, dt) }
+    else if mode == mantling { mantle(mut s, m, w) }
+    else { on_ledge(mut s, m, w, dt) }
+    if s.mode != peeking { s.sunk = 0.0 }
+    watch(mut s, m, dt)
+
+    let airborne = s.mode == falling || s.mode == leaping
+    let riding = m.time < s.ride_until && (s.mode == resting || s.mode == walking)
+    let moving = (s.mode == walking && s.sit < 0.25 && s.nap < 0.25 && !riding) || s.mode == climbing || s.mode == mantling
+    let effort = if s.mode == startled || (s.mode == falling && s.tumbling) { 1.0 }
+                 else if airborne { 0.85 } else if moving { 0.8 } else { 0.0 }
+    s.stride = s.stride + (effort - s.stride) * (1.0 - (-dt * 13.0).exp())
+    // Match the paws to the ground covered. Panicking paws just spin.
+    let cadence = if s.mode == startled || s.tumbling { 40.0 } else if airborne { 0.0 }
+                  else if s.mode == walking { 6.0 + s.speed * 9.5 } else { 19.0 }
+    s.gait = s.gait + dt * cadence
+    if s.gait >= 6.283185307 { s.gait = s.gait - 6.283185307 }
+    if s.mode == leaping || (s.mode == falling && !s.tumbling) {
+        s.gait = s.gait + (1.2 - s.gait) * unit(dt * 14.0)
+    }
+
+    let sit = if s.mode == resting && (s.comfort != standing || m.time < s.dizzy_end - 0.25) { 1.0 } else { 0.0 }
+    let nap = if s.mode == resting && s.comfort == napping && s.sit > 0.95 { 1.0 } else { 0.0 }
+    s.sit = std.num.clamp(s.sit + std.num.clamp(sit - s.sit, -dt * 4.0, dt * 2.4), 0.0, 1.0)
+    s.nap = std.num.clamp(s.nap + std.num.clamp(nap - s.nap, -dt * 4.0, dt * 1.6), 0.0, 1.0)
+    s.facing = s.facing + std.num.clamp(s.face - s.facing, -dt * 8.0, dt * 8.0)
+
+    let since = m.time - s.since
+    let lean = if s.mode == climbing || s.mode == mantling || (s.mode == leaping && s.plan == to_climb) {
+        let turned = if s.mode == mantling { 1.0 - ease(since / 0.42) }
+                     else if s.mode == leaping { ease((since / s.length - 0.45) / 0.55) }
+                     else if s.grabbed { 1.0 } else { ease(since / 0.25) }
+        -s.edge * quarter * turned
+    } else if s.mode == leaping || (s.mode == falling && !s.tumbling && s.vx.abs() > z * 0.5) {
+        s.face * std.num.clamp(s.vy / (z * 18.0), -0.65, 0.42)
+    } else if s.mode == startled || (s.mode == falling && s.tumbling) {
+        (m.time * 11.0).sin() * (if s.mode == falling { 0.85 } else { 0.18 })
+    } else if riding { std.num.clamp(-s.vx / (z * 15.0), -0.42, 0.42) } else { 0.0 }
+    let hard = s.mode == climbing || s.mode == mantling || (s.mode == leaping && s.plan == to_climb)
+    s.tilt = if hard { lean } else { s.tilt + (lean - s.tilt) * unit(dt * 16.0) }
+
+    let air_time = if s.mode == leaping { since / s.length } else { (since - 0.12) / 0.62 }
+    let spin = if s.flip && airborne { ease(air_time) * 6.283185307 } else { 0.0 }
+    let squash = if s.mode == crouching { ease(since / 0.18) }
+                 else if s.mode == climbing && s.grabbed { ease((0.30 - since) / 0.30) }
+                 else { ease((0.34 - (m.time - s.landed)) / 0.34) }
+    let shown = if s.facing.abs() < 0.04 { 0.04 } else { s.facing }
+    Pose {
+        x: s.x, y: s.y, side: -shown, time: m.time, stride: s.stride, gait: s.gait,
+        yaw: s.facing * 0.36 * unit(s.stride * 1.4),
+        sit: ease(s.sit), sleep: ease(s.nap), spin: if spin >= 6.28 { 0.0 } else { spin },
+        dizzy: unit((s.dizzy_end - m.time) / 1.6),
+        tilt: s.tilt, squash, sunk: s.sunk, gaze: s.gaze, nod: s.nod,
+        alarm: if s.mode == startled || (s.mode == falling && s.tumbling) { 1.0 } else if riding { 0.6 } else { 0.0 },
+        stretch: if airborne && s.plan != to_climb { ease(since / 0.14) } else if airborne { ease(since / 0.14) * (1.0 - 0.6 * ease((since / s.length - 0.7) / 0.3)) } else { 0.0 },
+        aloft: airborne || (hard && !(s.mode == mantling && since > 0.30)) || s.mode == startled || s.sunk > 0.0, perched: true
+    }
+}
+
+@export("dude_explore")
+pub fn explore(mut life: Life, sample: Sample, ledges: [Ledge]) -> Pose {
+    wander(mut life, sample, ledges)
+}

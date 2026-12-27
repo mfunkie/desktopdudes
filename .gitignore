@@ -2,3 +2,10 @@
 dist/
 .blood/
 .DS_Store
+
+# Video exports. The films' sources are in trailer/.
+*.mp4
+*.mov
+*.m4v
+*.webm
+*.wav

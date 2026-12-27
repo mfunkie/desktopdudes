@@ -273,7 +273,7 @@ bool DrawDude(CGContextRef ctx, CGPoint center, CGFloat size, unsigned pet, dude
     CGContextSaveGState(ctx);
     CGContextTranslateCTM(ctx,center.x,center.y);
     CGContextScaleCTM(ctx,size/100,size/100);
-    groundShadow(ctx,fmax(pose.stride,sin(pose.spin*.5)));
+    if(!pose.aloft) groundShadow(ctx,pose.perched?0:fmax(pose.stride,sin(pose.spin*.5)));
     CGContextSaveGState(ctx);
     CGContextScaleCTM(ctx,1,-1);
     CGContextDrawImage(ctx,CGRectMake(-75,-75,150,150),image);

@@ -57,6 +57,17 @@ static bool drawCommands(CGContextRef ctx, CGPoint center, CGFloat size, unsigne
     return true;
 }
 
+void ClipDude(CGContextRef ctx, CGPoint center, CGFloat size, dudes_Pose pose) {
+    if (pose.clip != 0) {
+        CGFloat edge = center.x + pose.clip_at * size / 100, far = center.x + pose.clip * size * 2;
+        CGContextClipToRect(ctx, CGRectMake(fmin(edge, far), center.y - size, fmax(0, (far - edge) * pose.clip), size * 2));
+        return;
+    }
+    if (pose.sunk <= 0) return;
+    CGFloat top = center.y - size, ledge = center.y + (DUDE_FOOT - pose.sunk) * size / 100;
+    CGContextClipToRect(ctx, CGRectMake(center.x - size, top, size * 2, fmax(0, ledge - top)));
+}
+
 bool DrawClassic(CGContextRef ctx, CGPoint center, CGFloat size, unsigned pet, dudes_Pose pose) {
     return drawCommands(ctx, center, size, pet, pose, false);
 }

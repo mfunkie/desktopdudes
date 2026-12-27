@@ -3,5 +3,5 @@ Package {
     toolchain: "0.0.24"
     version: "0.2.0"
     caps: []
-    ffi: Ffi { symbols: ["dude_step", "dude_draw", "dude_model", "dude_accents"] }
+    ffi: Ffi { symbols: ["dude_step", "dude_explore", "dude_draw", "dude_model", "dude_accents"] }
 }

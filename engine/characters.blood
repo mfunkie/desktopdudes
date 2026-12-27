@@ -220,7 +220,9 @@ priv fn draw_pet(mut p: Canvas, c: Coat, f: Pose) {
     let bounce = run.abs() * 5.0 + (f.spin * 0.5).sin() * 6.0
     let turn = f.spin + fall * (1.29 + 0.09 * (t * 16.0).sin())
     let nap = f.sleep
-    p.push(0.0, -bounce + nap * 10.0, 0.0, f.side, 1.0)
+    // The flat artwork has longer legs, so raise it to stand on the same ledge.
+    p.push(0.0, 0.0, -f.tilt, 1.0, 1.0)
+    p.push(0.0, -bounce + nap * 10.0 - (if f.perched { 9.0 } else { 0.0 }), 0.0, f.side, 1.0)
     p.push(0.0, 0.0, turn, 1.0, 1.0 - 0.24 * nap)
     body(mut p, c, f, run * 3.0, wag)
     p.push(-5.0 * f.reach, breath * 1.4 + 11.0 * nap, -0.12 * f.reach + 0.10 * nap, 1.0, 1.0)
@@ -252,6 +254,7 @@ priv fn draw_pet(mut p: Canvas, c: Coat, f: Pose) {
             p.pop()
         }
     }
+    p.pop()
     p.pop()
 }
 

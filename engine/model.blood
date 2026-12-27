@@ -66,7 +66,7 @@ priv fn ear_pair(mut r: Rig, c: Coat, t: f64, fold: f64, stride: f64) {
 
 priv fn mask(mut r: Rig, c: Coat, f: Pose, t: f64, tuck: f64, stunned: f64) {
     let blink = ease(((t * 1.81 + 1.1).cos() - 0.978) / 0.021)
-    let lid = std.num.max(f.sleep, std.num.max(blink, std.num.max(stunned, f.reach * 0.92)))
+    let lid = std.num.max(f.sleep, std.num.max(blink * (1.0 - f.alarm), std.num.max(stunned, f.reach * 0.92)))
     r.form(0.0, 0.0, 0.0, 21.4, 18.0, 17.8, c.fur, fleece)
     ear_pair(mut r, c, t, std.num.max(tuck, f.sleep), f.stride)
     if c.cat {
@@ -90,7 +90,7 @@ priv fn mask(mut r: Rig, c: Coat, f: Pose, t: f64, tuck: f64, stunned: f64) {
             r.bone(-4.0, 0.7, 3.0, 0.0, -0.5, 3.2, 0.88, line)
             r.bone(0.0, -0.5, 3.2, 4.0, 0.7, 3.0, 0.88, line)
         } else {
-            let h = 1.0 - lid
+            let h = (1.0 - lid) * (1.0 + 0.32 * f.alarm)
             let iris = if c.cat { 0xFCB536 } else { 0x9B5132 }
             r.form(0.0, 0.0, 0.0, 5.9, 6.9*h, 3.65, ebony, satin)
             r.form(0.0, 0.0, 0.7, 5.35, 6.2*h, 3.48, iris, satin)
@@ -112,7 +112,7 @@ priv fn mask(mut r: Rig, c: Coat, f: Pose, t: f64, tuck: f64, stunned: f64) {
     let nose = if c.fox { ebony } else { 0xC55E6F }
     r.form(0.0, -4.0, 20.0, 2.45, 1.6, 1.7, nose, satin)
     r.form(0.0, -8.1, 18.6, 1.7, 1.25, 1.0, ebony, satin)
-    if f.reach > 0.4 { r.form(0.0, -9.5, 18.8, 1.7, 2.0, 1.0, rose, satin) }
+    if f.reach > 0.4 || f.alarm > 0.5 { r.form(0.0, -9.5, 18.8, 1.7, 2.0, 1.0, rose, satin) }
 }
 
 priv fn paws(mut r: Rig, c: Coat, f: Pose, tuck: f64, down: f64) {
@@ -128,11 +128,13 @@ priv fn paws(mut r: Rig, c: Coat, f: Pose, tuck: f64, down: f64) {
             let hip = -9.5 - 8.5 * sit - 9.0 * f.sleep * (1.0 - sit)
             let mount = end * (11.2 - 4.0 * tuck) + (if front { 5.0 * f.reach } else { 0.0 })
             let stride = f.stride * (1.0 - tuck) * (1.0 - down)
+            // Reach out in midair, instead of standing on nothing.
+            let air = f.stretch * (1.0 - tuck)
             let travel = step * 10.0 * stride
             let dz = if front { f.sleep * 9.0 } else { f.sit * 14.0 + f.sleep * 6.0 }
-            let z = mount + 3.0 + travel + dz + 19.0 * reach - end * tuck * 6.0
-            let y = -30.0 + 9.0 * std.num.max(0.0, lift) * stride + 15.0 * tuck + 4.0 * reach
-            let x = side * (8.3 + down * 2.0) * (1.0 - reach) - reach * 12.0 * f.side
+            let z = mount + 3.0 + travel + dz + 19.0 * reach - end * tuck * 6.0 + end * 9.0 * air
+            let y = -30.0 + 9.0 * std.num.max(0.0, lift) * stride + 15.0 * tuck + 4.0 * reach + (if front { 12.0 } else { 7.0 }) * air
+            let x = side * (8.3 + down * 2.0 + 6.0 * f.alarm * air) * (1.0 - reach) - reach * 12.0 * f.side
             let coat_color = if c.fox { 0x55333C } else { c.fur }
             let bend = (mount + z) * 0.5 + knee * (1.0 - tuck) + reach * 4.0
             r.sweep(side*8.0, hip, mount, x, (hip+y)*0.5, bend, 7.1, 4.45, c.fur)
@@ -181,17 +183,21 @@ priv fn plume(mut r: Rig, c: Coat, f: Pose, t: f64, tuck: f64, down: f64) {
 priv fn build_model(mut r: Rig, c: Coat, f: Pose) {
     let t = if f.reduced { 0.0 } else { f.time }
     let tuck = ease((f.spin * 0.5).sin() * 2.4)
-    let fall = ease(f.dizzy*5.0) * ease((1.0-f.dizzy)*6.0)
+    let daze = ease(f.dizzy*5.0) * ease((1.0-f.dizzy)*6.0)
+    // On a ledge it slumps and sways. Beside the pointer it topples over.
+    let fall = if f.perched { 0.0 } else { daze }
+    let woozy = daze - fall
     let down = std.num.max(f.sit, f.sleep)
     let run = f.gait.sin() * f.stride
     let breathing = (t * 3.3).sin() * 0.62
     let somersault = (f.spin * 0.5).sin()
     let jump = run.abs() * (if c.rabbit { 9.0 } else { 3.5 }) + 6.0*somersault
-    let land = ease((f.spin-4.7)*1.2) * ease((6.283185307-f.spin)*2.2)
+    let land = std.num.max(ease((f.spin-4.7)*1.2) * ease((6.283185307-f.spin)*2.2), f.squash * 1.7)
     let look = (t * 1.55).sin() * 0.10
     let lean = f.reach * 9.0
     let direction = -f.side * (0.83 + 0.45 * fall) + f.yaw
-    // Camera elevation, world heading, somersault and sideways fall.
+    // Tilt on screen, camera elevation, world heading, somersault and sideways fall.
+    r.joint(0.0, 0.0, 0.0, 0.0, 0.0, f.tilt)
     r.joint(0.0, jump - fall*15.0 - land*3.1, 0.0, 0.235, 0.0, 0.0)
     r.joint(0.0, 0.0, 0.0, 0.0, direction, 0.0)
     r.joint(0.0, 0.0, 0.0, f.spin, 0.0, fall*f.side*(2.93 + (t*13.0).sin()*0.10))
@@ -209,10 +215,11 @@ priv fn build_model(mut r: Rig, c: Coat, f: Pose) {
     r.form(0.0, -7.25, 13.4, 3.6, 3.9, 3.6, gold, brass)
     r.form(0.0, -7.75, 16.75, 1.5, 0.6, 0.52, 0xAD500D, satin)
     r.end()
-    let tilt = -0.14 + 0.36*f.reach + 0.55*tuck + run*0.065 + 0.18*fall
-    let yaw = f.side*(0.26 + down*0.29 - fall*1.06) + look - 0.11*run
-    r.joint(0.0, hy, hz, tilt, yaw, look*0.6 - 0.1*f.reach - f.sleep*0.19 - 1.15*fall*f.side)
-    mask(mut r, c, f, t, std.num.max(tuck, fall*0.6), fall)
+    let tilt = f.nod - 0.14 + 0.36*f.reach + 0.55*tuck + run*0.065 + 0.18*fall
+    let yaw = f.side*(0.26 + down*0.29 - fall*1.06) + look + f.gaze - 0.11*run
+    r.joint(0.0, hy, hz, tilt, yaw, look*0.6 + woozy*(t*6.5).sin()*0.34 - 0.1*f.reach - f.sleep*0.19 - 1.15*fall*f.side)
+    mask(mut r, c, f, t, std.num.max(tuck, std.num.max(fall*0.6, woozy*0.7)), std.num.max(fall, woozy*0.52))
+    r.end()
     r.end()
     r.end()
     r.end()
